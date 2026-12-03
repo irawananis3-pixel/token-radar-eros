@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TOKEN RADAR — pre-token protocols ranked by implied launch value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">◉</div>
+    <div>
+      <h1>TOKEN RADAR</h1>
+      <p class="sub">Pre-token protocols, ranked by implied launch value — from the frozen DefiLlama snapshot, 14 Nov 2026.</p>
+    </div>
+  </div>
+  <dl class="stats" id="stats"></dl>
+</header>
+
+<section class="method" aria-label="How the radar scores">
+  <h2>HOW IT SCORES — READ THIS FIRST</h2>
+  <p><b>Implied value = TVL × category multiple × growth × maturity × breadth.</b>
+  The multiple is the median market-cap/TVL of the token-bearing protocols in the same category,
+  computed from this snapshot (128 comps with a positive market cap; global median 0.214). A category with fewer than 3 comps
+  falls back to the global median. Growth is the 7-day TVL change, clamped to −60…+120%.
+  Maturity rewards age up to 3 years. Breadth rewards multi-chain reach (0.965–1.10).
+  Capped at $100B. <b>No name is ever special-cased</b> — one formula scores every row, and each
+  row shows its own breakdown.</p>
+  <p><b>What counts as pre-token:</b> DefiLlama records no token (no market cap, no CoinGecko id,
+  no symbol) — written as “no token recorded”, because DefiLlama is not absolute proof. The board
+  covers all 40 watchlist protocols (TVL ≥ $50M) plus every smaller pre-token protocol that passes
+  the watchlist's own filter (no versioned names, no wrapped/staked/bridged products, no exchanges).
+  Protocols whose token already trades sit apart, at the market's own value, as a benchmark.</p>
+</section>
+
+<div class="toolbar" role="search">
+  <div class="tabs" role="tablist" aria-label="Board view">
+    <button type="button" id="tab-board" role="tab" aria-selected="true">▦ PRE-TOKEN BOARD</button>
+    <button type="button" id="tab-live" role="tab" aria-selected="false">● ALREADY TRADING</button>
+  </div>
+  <input type="search" id="q" placeholder="Search a protocol…" aria-label="Search a protocol">
+  <select id="f-cat" aria-label="Filter by category"><option value="">All categories</option></select>
+  <select id="f-chain" aria-label="Filter by chain"><option value="">All chains</option></select>
+  <label class="check"><input type="checkbox" id="f-watch"> Watchlist only</label>
+</div>
+
+<main>
+  <p class="count" id="count" aria-live="polite"></p>
+  <div class="tablewrap">
+    <table id="board">
+      <thead>
+        <tr>
+          <th data-sort="rank" class="num">#</th>
+          <th data-sort="name">Protocol</th>
+          <th data-sort="category">Category</th>
+          <th>Chains</th>
+          <th data-sort="tvl_usd" class="num">TVL</th>
+          <th data-sort="change_7d" class="num">7d</th>
+          <th data-sort="age_days" class="num">Age</th>
+          <th data-sort="implied_value_usd" class="num sorted">Implied value</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <p class="hint">Click any row for its formula breakdown and farm plan. Click a column header to sort.</p>
+</main>
+
+<aside class="drawer" id="drawer" aria-label="Protocol detail" hidden>
+  <button type="button" class="close" id="drawer-close" aria-label="Close detail">✕</button>
+  <div id="detail"></div>
+</aside>
+
+<footer>
+  <p>Source: DefiLlama <code>api.llama.fi/protocols</code>, fetched 14 Nov 2026 (frozen snapshot — the data never moves).
+  “No token recorded” means DefiLlama lists no token for the protocol; it is not proof none exists.
+  Farm plans are starting points, not financial advice. Model <span id="model-ver"></span>.</p>
+</footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
