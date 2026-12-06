@@ -213,13 +213,13 @@ td.ratio { font-family: var(--mono); color: var(--cyan); }
   position: fixed;
   top: 0;
   right: 0;
-  width: min(560px, 94vw);
+  width: min(680px, 94vw);
   height: 100vh;
   overflow-y: auto;
   background: #0b1320;
   border-left: 2px solid var(--lime-dim);
   box-shadow: -18px 0 50px rgba(0, 0, 0, 0.6);
-  padding: 18px 20px 32px;
+  padding: 14px 20px 20px;
   z-index: 20;
 }
 .drawer[hidden] { display: none; }
@@ -237,18 +237,18 @@ td.ratio { font-family: var(--mono); color: var(--cyan); }
   cursor: pointer;
 }
 .close:hover { color: var(--text); border-color: var(--muted); }
-#detail h2 { font-family: var(--mono); font-size: 22px; margin: 6px 0 2px; letter-spacing: 0.04em; }
+#detail h2 { font-family: var(--mono); font-size: 20px; margin: 4px 0 2px; letter-spacing: 0.04em; }
 #detail h2 .rnk { color: var(--lime); }
-#detail .meta { color: var(--muted); font-size: 13.5px; margin: 0 0 14px; }
+#detail .meta { color: var(--muted); font-size: 13.5px; margin: 0 0 10px; }
 #detail h3 {
   font-family: var(--mono);
   font-size: 12px;
   letter-spacing: 0.14em;
   color: var(--lime);
-  margin: 14px 0 6px;
+  margin: 10px 0 5px;
   text-transform: uppercase;
 }
-.kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .kv div { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; }
 .kv dt { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
 .kv dd { margin: 2px 0 0; font-family: var(--mono); font-size: 16px; }
@@ -259,13 +259,13 @@ td.ratio { font-family: var(--mono); color: var(--cyan); }
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 6px;
-  padding: 10px 12px;
-  line-height: 1.65;
+  padding: 8px 11px;
+  line-height: 1.55;
   overflow-wrap: break-word;
 }
 .formula b { color: var(--lime); }
 .formula .op { color: var(--faint); }
-.peerline { font-size: 13px; color: var(--muted); line-height: 1.55; margin: 8px 0 0; }
+.peerline { font-size: 13px; color: var(--muted); line-height: 1.55; margin: 5px 0 0; }
 .peerline b { color: var(--text); }
 .note {
   background: #241a05;
@@ -279,8 +279,8 @@ td.ratio { font-family: var(--mono); color: var(--cyan); }
 .farm li {
   counter-increment: step;
   position: relative;
-  padding: 0 0 9px 34px;
-  font-size: 14px;
+  padding: 0 0 5px 34px;
+  font-size: 13.5px;
   color: var(--text);
 }
 .farm li::before {
@@ -301,6 +301,20 @@ td.ratio { font-family: var(--mono); color: var(--cyan); }
 }
 .farm li .ct { display: block; margin-top: 3px; color: var(--muted); font-size: 12.5px; font-family: var(--mono); }
 .farm li .ct b { color: var(--cyan); font-weight: 600; }
+
+/* nearest comps + size-curve chart (v3) */
+table.near { font-size: 12.5px; margin: 2px 0 4px; }
+table.near th { padding: 6px 8px; }
+table.near td { padding: 5px 8px; white-space: normal; }
+table.near td.num { font-family: var(--mono); text-align: right; white-space: nowrap; }
+.chart { width: 100%; height: auto; display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.chart .grid { stroke: #16233a; stroke-width: 1; }
+.chart .ax { fill: var(--faint); font-size: 10px; font-family: var(--mono); text-anchor: middle; }
+.chart .fit { stroke: var(--lime); stroke-width: 1.6; }
+.chart .dot { fill: #7d93a8; opacity: 0.75; }
+.chart .bandbar { stroke: var(--amber); stroke-width: 3; opacity: 0.55; }
+.chart .here { fill: var(--lime); stroke: #0a0f06; stroke-width: 1; }
+.chartcap { color: var(--faint); font-size: 12px; margin: 4px 0 0; line-height: 1.5; }
 
 footer { margin-top: 26px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--faint); font-size: 12.5px; }
 footer p { margin: 0; }

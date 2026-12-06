@@ -1,4 +1,4 @@
-// Token Radar — the valuation model, version 2 (written for this entry, from the snapshot's own figures).
+// Token Radar — the valuation model, version 3 (written for this entry, from the snapshot's own figures).
 //
 // One frozen DefiLlama snapshot in, one ranked board out. The board covers every slug on the
 // snapshot's watchlist (the floor, never a ceiling) plus every pre-token protocol below the floor
@@ -8,22 +8,33 @@
 // Implied value, per protocol, from the snapshot alone — a size curve fitted on the
 // token-bearing comps, not a fixed multiple:
 //
-//   log10(mcap) = a + b·log10(TVL) + c·growth + d·age + e·log10(1 + chains) + offset(category)
+//   log10(mcap) = a + b·log10(TVL) + c·growth + d·log10(age_days + 30) + offset(category)
 //
 // fitted by ordinary least squares on the 113 comps that survive the guards (no CEX, mcap/TVL
 // at most 10, positive market cap). The category offset is the category's mean residual, shrunk
 // toward zero by n/(n+8). The fitted value decomposes into multiplicative factors, so the detail
 // view can show each one:
 //
-//   implied = 10^a · TVL^b · 10^(c·growth) · 10^(d·age) · 10^(e·log10(1+chains)) · 10^offset
+//   implied = 10^a · TVL^b · 10^(c·growth) · 10^(d·log10(age+30)) · 10^offset
 //
-//   (a=2.97, b=0.51, c=0.36, d=0.0005/yr, e=0.04 on this snapshot — printed by the dashboard,
-//   never hard-coded here.) Capped at $100B. The peer multiple (median mcap/TVL of the category's
-//   comps, v1's calibrate()) is kept as supporting evidence in the detail view, not as the price.
+//   (a=3.08, b=0.51, c=0.38, d=-0.02 on this snapshot — printed by the dashboard,
+//   never hard-coded here.) Chains were dropped in v3: on leave-one-out they never won
+//   (the full v2 model scored ×6.48 against ×6.39 without them), so they are not in the
+//   price — one entry's own review of its model, printed on the page. The peer multiple
+//   (median mcap/TVL of the category's comps, v1's calibrate()) is kept as supporting
+//   evidence in the detail view, not as the price.
+//
+// Launch odds are a smooth curve, not five buckets: P(token) is fitted by logistic regression
+// on log10(age_days + 30) over all 758 protocols, and the bucket table stays on the page as the
+// observed record the curve is checked against. Farm economics are expected value, so the
+// launch odds multiply the airdrop: expected = implied × share × ticket / (pool share of TVL)
+// × odds. A row is FARM only when that expected value clears its costs by $25.
 //
 // Held-out validation (leave-one-out + walk-forward by listing date) is computed at run time and
 // printed on the page, next to the flat-median baseline — whatever the numbers are. The band per
-// row is implied ×/÷ 10^sigma, sigma the residual spread of the fitted model.
+// row is implied ×/÷ 10^sigma, sigma the residual spread of the fitted model. Each detail view
+// also names the three traded comps nearest the row, so the price can be checked against real
+// neighbours instead of taken on trust.
 //
 // No protocol name is ever special-cased in the scoring: the same function scores every row.
 // Display-only caveats (a stablecoin issuer, a subnet of a network whose token already trades,
@@ -91,7 +102,7 @@ export const ECON: EconConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'eros-radar-2';
+export const MODEL_VERSION = 'eros-radar-3';
 
 /** How many live-token protocols the "already trading" view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -108,8 +119,7 @@ export interface SizeCurve {
   intercept: number;
   slope_tvl: number;
   coef_growth: number;
-  coef_age: number;
-  coef_chains: number;
+  coef_age_log: number;
   sigma: number;
   r2: number;
   n_comps: number;
@@ -142,6 +152,23 @@ export interface OddsBucket {
   n: number;
   with_token: number;
   rate: number;
+}
+
+/** The fitted launch-odds curve: P(token) by logistic regression on log10(age_days + 30). */
+export interface OddsCurve {
+  intercept: number;
+  slope_log_age: number;
+  n_protocols: number;
+}
+
+/** One traded comp nearest a board row: the neighbours the price can be checked against. */
+export interface NearestComp {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  mcap_usd: number;
+  ratio: number;
 }
 
 /** The farm economics of one row: expected airdrop value, costs, net, verdict. */
@@ -185,7 +212,6 @@ export interface BoardRow {
     peer_n: number;
     growth_factor: number;
     age_factor: number;
-    chains_factor: number;
     category_factor: number;
     band_lo_usd: number;
     band_hi_usd: number;
@@ -196,6 +222,7 @@ export interface BoardRow {
     verdict: 'FARM' | 'THIN' | 'SKIP';
     capped: boolean;
   };
+  nearest: NearestComp[];
   note: string | null;
   farm_steps: string[];
 }
@@ -220,7 +247,6 @@ export interface RadarRow {
   peer_n: number;
   growth_factor: number;
   age_factor: number;
-  chains_factor: number;
   category_factor: number;
   band_lo_usd: number;
   band_hi_usd: number;
@@ -230,6 +256,7 @@ export interface RadarRow {
   net_usd: number;
   verdict: 'FARM' | 'THIN' | 'SKIP';
   verdict_rank: number;
+  nearest: NearestComp[];
   note: string | null;
   farm_steps: string[];
 }
@@ -267,10 +294,12 @@ export interface RadarData {
   validation: Validation;
   odds_table: OddsBucket[];
   odds_overall: number;
+  odds_curve: OddsCurve;
   econ_summary: { farm: number; thin: number; skip: number };
   ledger: { lanes: LedgerLane[]; total: number; balanced: boolean };
   spearman_tvl: number;
   dossier_bytes?: number;
+  comps: { tvl_usd: number; mcap_usd: number }[];
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -315,10 +344,10 @@ function growthClamped(p: SnapshotProtocol, model: ModelConstants): number {
   return Math.min(model.growth_cap, Math.max(model.growth_floor, raw));
 }
 
-/** A protocol's age in years for the fit; unknown reads as the model's neutral age. */
-function ageYears(p: SnapshotProtocol, asOf: string, model: ModelConstants): number {
+/** A protocol's age in log10(days + 30) for the fit; unknown reads as the model's neutral age. */
+function logAge(p: SnapshotProtocol, asOf: string, model: ModelConstants): number {
   const age = ageDays(asOf, p.listed_at);
-  return (age ?? model.unknown_age_days) / 365;
+  return Math.log10((age ?? model.unknown_age_days) + 30);
 }
 
 /** The design row of one protocol for the size-curve fit. */
@@ -327,8 +356,7 @@ function designRow(p: SnapshotProtocol, asOf: string, model: ModelConstants): nu
     1,
     Math.log10(p.tvl_usd),
     growthClamped(p, model) / 100,
-    ageYears(p, asOf, model),
-    Math.log10(1 + p.chains.length),
+    logAge(p, asOf, model),
   ];
 }
 
@@ -380,7 +408,7 @@ export function curveComps(protocols: SnapshotProtocol[]): SnapshotProtocol[] {
 }
 
 /**
- * The fitted size curve: OLS log10(mcap) on [1, log10(TVL), growth, age, log10(1+chains)],
+ * The fitted size curve: OLS log10(mcap) on [1, log10(TVL), growth, log10(age_days + 30)],
  * plus a shrunk category offset (the category's mean residual, n/(n+k) toward zero). The
  * residual spread sigma is the band's width; r2 is the fit's, on the same comps.
  */
@@ -420,8 +448,7 @@ export function fitCurve(
     intercept: beta[0]!,
     slope_tvl: beta[1]!,
     coef_growth: beta[2]!,
-    coef_age: beta[3]!,
-    coef_chains: beta[4]!,
+    coef_age_log: beta[3]!,
     sigma,
     r2: 1 - ssRes / ssTot,
     n_comps: comps.length,
@@ -436,17 +463,16 @@ function curveLogValue(
   asOf: string,
   curve: SizeCurve,
   model: ModelConstants,
-): { logValue: number; growthFactor: number; ageFactor: number; chainsFactor: number; categoryFactor: number } {
+): { logValue: number; growthFactor: number; ageFactor: number; categoryFactor: number } {
   const row = designRow(p, asOf, model);
-  const beta = [curve.intercept, curve.slope_tvl, curve.coef_growth, curve.coef_age, curve.coef_chains];
+  const beta = [curve.intercept, curve.slope_tvl, curve.coef_growth, curve.coef_age_log];
   const logValue =
     row.reduce((s, v, j) => s + v * beta[j]!, 0) +
     (p.category !== null ? curve.offsets[p.category] ?? 0 : 0);
   return {
     logValue,
     growthFactor: 10 ** (curve.coef_growth * row[2]!),
-    ageFactor: 10 ** (curve.coef_age * row[3]!),
-    chainsFactor: 10 ** (curve.coef_chains * row[4]!),
+    ageFactor: 10 ** (curve.coef_age_log * row[3]!),
     categoryFactor: 10 ** (p.category !== null ? curve.offsets[p.category] ?? 0 : 0),
   };
 }
@@ -575,9 +601,63 @@ const ODDS_LABELS: Record<string, string> = {
 const ODDS_ORDER = ['<180d', '180-365d', '1-2y', '2-3y', '3y+', 'unknown'];
 
 /**
+ * The launch-odds curve: P(token) by logistic regression on log10(age_days + 30), fitted by
+ * Newton–Raphson on all 758 protocols (has-token vs not, unknown age reads 365 days). The
+ * bucket table below stays as the observed record the curve is checked against.
+ */
+export function fitLogisticOdds(
+  protocols: SnapshotProtocol[],
+  asOf: string,
+): OddsCurve {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const p of protocols) {
+    const age = ageDays(asOf, p.listed_at);
+    xs.push(Math.log10((age ?? MODEL.unknown_age_days) + 30));
+    ys.push(isPreToken(p) ? 0 : 1);
+  }
+  let b0 = 0;
+  let b1 = 0;
+  for (let iter = 0; iter < 50; iter++) {
+    let g0 = 0;
+    let g1 = 0;
+    let h00 = 0;
+    let h01 = 0;
+    let h11 = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const z = b0 + b1 * xs[i]!;
+      const pr = 1 / (1 + Math.exp(-z));
+      const w = Math.max(pr * (1 - pr), 1e-9);
+      const r = ys[i]! - pr;
+      g0 += r;
+      g1 += r * xs[i]!;
+      h00 += w;
+      h01 += w * xs[i]!;
+      h11 += w * xs[i]! * xs[i]!;
+    }
+    const det = h00 * h11 - h01 * h01;
+    if (det === 0) break;
+    const d0 = (h11 * g0 - h01 * g1) / det;
+    const d1 = (h00 * g1 - h01 * g0) / det;
+    b0 += d0;
+    b1 += d1;
+    if (Math.abs(d0) < 1e-9 && Math.abs(d1) < 1e-9) break;
+  }
+  return { intercept: b0, slope_log_age: b1, n_protocols: protocols.length };
+}
+
+/** P(token) for one protocol's age under the fitted odds curve. */
+export function oddsFromCurve(age: number | null, curve: OddsCurve): number {
+  const x = Math.log10((age ?? MODEL.unknown_age_days) + 30);
+  const z = curve.intercept + curve.slope_log_age * x;
+  return 1 / (1 + Math.exp(-z));
+}
+
+/**
  * Launch odds from the peers' own record: for each age bucket, the share of protocols in it
  * that already have a token. Unknown age reads the overall base rate. Computed from the
- * snapshot at run time — never a hard-coded number.
+ * snapshot at run time — never a hard-coded number. The buckets are the observed evidence;
+ * the per-row odds come from the fitted curve above.
  */
 export function launchOdds(
   protocols: SnapshotProtocol[],
@@ -606,8 +686,8 @@ export function launchOdds(
       rate: key === 'unknown' ? overall : c.n > 0 ? c.withToken / c.n : overall,
     };
   });
-  const byKey = new Map(table.map((b) => [b.key, b.rate]));
-  return { table, overall, oddsFor: (age) => byKey.get(oddsBucketKey(age)) ?? overall };
+  const curve = fitLogisticOdds(protocols, asOf);
+  return { table, overall, oddsFor: (age) => oddsFromCurve(age, curve) };
 }
 
 /** The multipliers and the implied value one protocol gets under `curve` and `calibration`. */
@@ -616,6 +696,7 @@ export function impliedValue(
   asOf: string,
   curve: SizeCurve,
   calibration: { global: number; byCategory: Map<string, number>; counts: Map<string, number> },
+  odds: number,
   model: ModelConstants = MODEL,
 ): {
   implied: number;
@@ -625,7 +706,6 @@ export function impliedValue(
   peerN: number;
   growthFactor: number;
   ageFactor: number;
-  chainsFactor: number;
   categoryFactor: number;
   bandLo: number;
   bandHi: number;
@@ -644,7 +724,7 @@ export function impliedValue(
   const peerN =
     protocol.category !== null ? calibration.counts.get(protocol.category) ?? 0 : 0;
   const band = 10 ** curve.sigma;
-  const econ = farmEconomics(protocol, implied, age, model);
+  const econ = farmEconomics(protocol, implied, age, odds, model);
   return {
     implied,
     curveMultiple: raw / protocol.tvl_usd,
@@ -653,7 +733,6 @@ export function impliedValue(
     peerN,
     growthFactor: f.growthFactor,
     ageFactor: f.ageFactor,
-    chainsFactor: f.chainsFactor,
     categoryFactor: f.categoryFactor,
     bandLo: Math.max(1, Math.round(implied / band)),
     bandHi: Math.round(implied * band),
@@ -664,14 +743,17 @@ export function impliedValue(
 
 /**
  * The farm economics of one row: the expected airdrop value of a $1,000 ticket against the
- * costs of farming it. Expected = implied × airdrop share × ticket / (pool share of TVL).
- * Cost = gas for the deposit, the weekly actions and the claim, plus the opportunity cost of
- * the ticket at 8% a year for the hold. Verdict: net ≥ $25 FARM, ≥ $0 THIN, else SKIP.
+ * costs of farming it. Expected = implied × airdrop share × ticket / (pool share of TVL)
+ * × launch odds — the odds make it an expected value, not a promise: a launch that may
+ * never happen is worth its probability, not its full value. Cost = gas for the deposit,
+ * the weekly actions and the claim, plus the opportunity cost of the ticket at 8% a year
+ * for the hold. Verdict: net ≥ $25 FARM, ≥ $0 THIN, else SKIP.
  */
 export function farmEconomics(
   protocol: SnapshotProtocol,
   implied: number,
   age: number | null,
+  odds: number,
   model: ModelConstants = MODEL,
   econ: EconConstants = ECON,
 ): FarmEcon {
@@ -683,7 +765,8 @@ export function farmEconomics(
   const cost = gas + opportunity;
   const expected =
     protocol.tvl_usd > 0
-      ? (implied * econ.airdrop_share * econ.ticket_usd) / (econ.pool_fraction_tvl * protocol.tvl_usd)
+      ? (implied * econ.airdrop_share * econ.ticket_usd * odds) /
+        (econ.pool_fraction_tvl * protocol.tvl_usd)
       : 0;
   const net = expected - cost;
   return {
@@ -752,6 +835,31 @@ function bySlug(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol> {
   return new Map(protocols.map((p) => [p.slug, p]));
 }
 
+/** The three traded comps nearest one board row: same category first, then closest by size. */
+export function nearestComps(
+  row: SnapshotProtocol,
+  comps: SnapshotProtocol[],
+  n = 3,
+): NearestComp[] {
+  const lt = Math.log10(row.tvl_usd);
+  return [...comps]
+    .map((c) => ({
+      c,
+      sameCat: c.category !== null && c.category === row.category ? 0 : 1,
+      dist: Math.abs(Math.log10(c.tvl_usd) - lt),
+    }))
+    .sort((a, b) => a.sameCat - b.sameCat || a.dist - b.dist || (a.c.slug < b.c.slug ? -1 : 1))
+    .slice(0, n)
+    .map(({ c }) => ({
+      slug: c.slug,
+      name: c.name,
+      category: c.category,
+      tvl_usd: c.tvl_usd,
+      mcap_usd: c.mcap_usd!,
+      ratio: round4(c.mcap_usd! / c.tvl_usd),
+    }));
+}
+
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(
   snapshot: Snapshot,
@@ -775,10 +883,11 @@ export function buildBoard(
     .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   for (const p of early) chosen.set(p.slug, p);
 
+  const comps = curveComps(snapshot.protocols);
   const scored = [...chosen.values()].map((p) => {
     const age = ageDays(snapshot.as_of, p.listed_at);
-    const v = impliedValue(p, snapshot.as_of, curve, calibration, model);
-    return { p, v, age };
+    const v = impliedValue(p, snapshot.as_of, curve, calibration, oddsFor(age), model);
+    return { p, v, age, nearest: nearestComps(p, comps) };
   });
   scored.sort(
     (a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0),
@@ -806,7 +915,6 @@ export function buildBoard(
       peer_n: s.v.peerN,
       growth_factor: round4(s.v.growthFactor),
       age_factor: round4(s.v.ageFactor),
-      chains_factor: round4(s.v.chainsFactor),
       category_factor: round4(s.v.categoryFactor),
       band_lo_usd: s.v.bandLo,
       band_hi_usd: s.v.bandHi,
@@ -817,6 +925,7 @@ export function buildBoard(
       verdict: s.v.econ.verdict,
       capped: s.v.capped,
     },
+    nearest: s.nearest,
     note: noteFor(s.p.slug),
     farm_steps: farmSteps(s.p, s.age).map(stepText),
   }));
@@ -936,7 +1045,6 @@ export function radarRow(row: BoardRow): RadarRow {
     peer_n: row.model.peer_n,
     growth_factor: row.model.growth_factor,
     age_factor: row.model.age_factor,
-    chains_factor: row.model.chains_factor,
     category_factor: row.model.category_factor,
     band_lo_usd: row.model.band_lo_usd,
     band_hi_usd: row.model.band_hi_usd,
@@ -946,6 +1054,7 @@ export function radarRow(row: BoardRow): RadarRow {
     net_usd: row.model.net_usd,
     verdict: row.model.verdict,
     verdict_rank: verdictRank,
+    nearest: row.nearest,
     note: row.note,
     farm_steps: row.farm_steps,
   };
@@ -960,8 +1069,13 @@ export function buildRadar(
   const curve = fitCurve(snapshot.protocols, snapshot.as_of, model);
   const validation = validateCurve(snapshot.protocols, snapshot.as_of, model);
   const odds = launchOdds(snapshot.protocols, snapshot.as_of);
+  const oddsCurve = fitLogisticOdds(snapshot.protocols, snapshot.as_of);
   const board = buildBoard(snapshot, curve, calibration, odds.oddsFor, model);
   const live = liveRows(snapshot);
+  const comps = curveComps(snapshot.protocols).map((p) => ({
+    tvl_usd: p.tvl_usd,
+    mcap_usd: p.mcap_usd!,
+  }));
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
   const categoryMultiples: Record<string, number> = {};
   for (const [category, value] of [...calibration.byCategory.entries()].sort()) {
@@ -994,8 +1108,7 @@ export function buildRadar(
       intercept: round4(curve.intercept),
       slope_tvl: round4(curve.slope_tvl),
       coef_growth: round4(curve.coef_growth),
-      coef_age: round4(curve.coef_age),
-      coef_chains: round4(curve.coef_chains),
+      coef_age_log: round4(curve.coef_age_log),
       sigma: round4(curve.sigma),
       r2: round4(curve.r2),
       offsets: Object.fromEntries(Object.entries(curve.offsets).map(([k, v]) => [k, round4(v)])),
@@ -1014,9 +1127,15 @@ export function buildRadar(
     },
     odds_table: odds.table.map((b) => ({ ...b, rate: round4(b.rate) })),
     odds_overall: round4(odds.overall),
+    odds_curve: {
+      intercept: round4(oddsCurve.intercept),
+      slope_log_age: round4(oddsCurve.slope_log_age),
+      n_protocols: oddsCurve.n_protocols,
+    },
     econ_summary: econSummary,
     ledger,
     spearman_tvl: round4(spearman(board.map((r) => r.tvl_usd), board.map((r) => r.implied_value_usd))),
+    comps,
     rows: board.map(radarRow),
     live,
   };

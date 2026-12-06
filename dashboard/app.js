@@ -82,7 +82,7 @@
     ') · walk-forward (ours/flat) ' + esc(wf) + ' · Spearman(implied, TVL) <b>' + DATA.spearman_tvl + '</b> (v1: 0.941).';
   var e = DATA.econ_summary;
   $('econsum').innerHTML = '<b>FARM VERDICTS</b> — <b>' + e.farm + ' FARM</b> / ' + e.thin + ' THIN / ' + e.skip +
-    ' SKIP on a $1,000 ticket (7.5% airdrop share, 8%/yr opportunity cost). Net ≥ $25 is FARM.';
+    ' SKIP on a $1,000 ticket (7.5% airdrop share, 8%/yr opportunity cost). Expected value counts the launch odds — net ≥ $25 is FARM.';
 
   // ---- full method (details) ----
   var c = DATA.curve;
@@ -91,21 +91,27 @@
   }).join(' · ');
   $('method-full').innerHTML =
     '<p><b>Formula.</b> log10(market cap) = ' + c.intercept + ' + ' + c.slope_tvl + '·log10(TVL) + ' +
-    c.coef_growth + '·growth + ' + c.coef_age + '·age + ' + c.coef_chains + '·log10(1+chains) + category offset ' +
+    c.coef_growth + '·growth + ' + c.coef_age_log + '·log10(age in days + 30) + category offset ' +
     '(shrunk, k=' + DATA.model.shrink_k + '). Fitted by least squares on ' + c.n_comps +
     ' traded comps (no CEX, mcap/TVL ≤ 10). R² ' + c.r2 + ', residual σ ' + c.sigma +
     ' — so each row carries a band of implied ×/÷ ' + Math.pow(10, c.sigma).toFixed(2) + '.</p>' +
-    '<p><b>What did not make it.</b> The TVL-only curve wins leave-one-out (RMSLE ×' +
-    Math.pow(10, v.loo_base_rmsle).toFixed(2) + ' vs ×' + Math.pow(10, v.loo_rmsle).toFixed(2) +
-    ' for the full model) — but it ranks almost purely by TVL (Spearman 1.00), so the full model trades a ' +
-    'little held-out error for a ranking that actually uses growth, age, chains and category (Spearman ' +
-    DATA.spearman_tvl + '). Both beat the flat baseline (×' + Math.pow(10, v.loo_flat_rmsle).toFixed(2) + ').</p>' +
-    '<p><b>Odds.</b> The share of protocols in the same age bucket that already have a token in this snapshot: ' +
-    esc(oddsRows) + '. Unknown age uses the overall base rate (' + Math.round(DATA.odds_overall * 100) +
-    '%). Odds are shown, never multiplied into the value.</p>' +
-    '<p><b>Farm economics.</b> Expected airdrop = implied value × 7.5% × $1,000 / (25% of TVL); cost = gas ' +
-    '($12 Ethereum, $3 Bitcoin, $2 other, per transaction: deposit + weekly actions + claim) + $1,000 at 8%/yr ' +
-    'for the hold. Verdict: net ≥ $25 FARM, ≥ $0 THIN, else SKIP.</p>' +
+    '<p><b>What did not make it.</b> Chain count was dropped in v3: it never won leave-one-out ' +
+    '(v2 with chains: ×6.48; this model without them: ×' + Math.pow(10, v.loo_rmsle).toFixed(2) +
+    ') — the test, not the author, decides what stays in the price. The TVL-only curve still wins ' +
+    'leave-one-out (RMSLE ×' + Math.pow(10, v.loo_base_rmsle).toFixed(2) + ') — but it ranks ' +
+    'almost purely by TVL (Spearman 1.00), so the full model trades a little held-out error for a ' +
+    'ranking that actually uses growth, age and category (Spearman ' + DATA.spearman_tvl +
+    '). Both beat the flat baseline (×' + Math.pow(10, v.loo_flat_rmsle).toFixed(2) + '). Walk-forward wins ' +
+    '2 of 3 splits; the 730-day split is lost to a handful of young listings whose market caps sit far ' +
+    'above their TVL — the worst is 88× the curve\u2019s prediction, and no size curve prices that in.</p>' +
+    '<p><b>Odds.</b> Launch odds are a fitted curve, not five buckets: P(token) = 1 / (1 + exp(−(' +
+    DATA.odds_curve.intercept + ' + ' + DATA.odds_curve.slope_log_age + '·log10(age in days + 30)))) — ' +
+    'logistic regression on all ' + DATA.odds_curve.n_protocols + ' protocols in this snapshot. The ' +
+    'observed record it is checked against, share with a token by age: ' + esc(oddsRows) +
+    '. Odds are shown as a column and they multiply the farm economics — an expected value, not a promise.</p>' +
+    '<p><b>Farm economics.</b> Expected airdrop = implied value × 7.5% × $1,000 / (25% of TVL) × launch odds; ' +
+    'cost = gas ($12 Ethereum, $3 Bitcoin, $2 other, per transaction: deposit + weekly actions + claim) + ' +
+    '$1,000 at 8%/yr for the hold. Verdict: net ≥ $25 FARM, ≥ $0 THIN, else SKIP.</p>' +
     '<p><b>What counts as pre-token:</b> DefiLlama records no token (no market cap, no CoinGecko id, no symbol) — ' +
     'written as “no token recorded”, because DefiLlama is not absolute proof. The board covers all 40 watchlist ' +
     'protocols (TVL ≥ $50M) plus every smaller pre-token protocol that passes the watchlist\u2019s own filter ' +
@@ -270,6 +276,52 @@
     return '3y+';
   }
 
+  // ---- power-law chart: comps scatter + fitted line + this row's point and band ----
+  function log10(n) { return Math.log(n) / Math.LN10; }
+  function powerChart(r) {
+    var comps = DATA.comps || [];
+    if (comps.length < 10) return '';
+    var xs = comps.map(function (c) { return log10(c.tvl_usd); });
+    var ys = comps.map(function (c) { return log10(c.mcap_usd); });
+    var x0 = Math.min.apply(null, xs.concat([log10(r.tvl_usd)])) - 0.15;
+    var x1 = Math.max.apply(null, xs.concat([log10(r.tvl_usd)])) + 0.15;
+    var y0 = Math.min.apply(null, ys.concat([log10(r.band_lo_usd)])) - 0.15;
+    var y1 = Math.max.apply(null, ys.concat([log10(r.band_hi_usd)])) + 0.15;
+    var W = 640, H = 190, L = 46, R = 10, T = 8, B = 26;
+    function X(v) { return L + ((v - x0) / (x1 - x0)) * (W - L - R); }
+    function Y(v) { return T + (1 - (v - y0) / (y1 - y0)) * (H - T - B); }
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="chart" role="img" aria-label="Size curve chart">';
+    // gridlines + axis labels at powers of ten
+    var tx;
+    for (tx = Math.ceil(x0); tx <= Math.floor(x1); tx++) {
+      s += '<line x1="' + X(tx) + '" y1="' + Y(y0) + '" x2="' + X(tx) + '" y2="' + Y(y1) + '" class="grid"/>' +
+        '<text x="' + X(tx) + '" y="' + (H - 8) + '" class="ax">' + axisMoney(tx) + '</text>';
+    }
+    var ty;
+    for (ty = Math.ceil(y0); ty <= Math.floor(y1); ty++) {
+      s += '<line x1="' + X(x0) + '" y1="' + Y(ty) + '" x2="' + X(x1) + '" y2="' + Y(ty) + '" class="grid"/>' +
+        '<text x="' + (L - 6) + '" y="' + (Y(ty) + 4) + '" class="ax" text-anchor="end">' + axisMoney(ty) + '</text>';
+    }
+    // fitted line at zero growth, neutral age, no category offset
+    var c = DATA.curve;
+    s += '<line x1="' + X(x0) + '" y1="' + Y(c.intercept + c.slope_tvl * x0) + '" x2="' + X(x1) + '" y2="' + Y(c.intercept + c.slope_tvl * x1) + '" class="fit"/>';
+    comps.forEach(function (cp) {
+      s += '<circle cx="' + X(log10(cp.tvl_usd)).toFixed(1) + '" cy="' + Y(log10(cp.mcap_usd)).toFixed(1) + '" r="2.6" class="dot"/>';
+    });
+    // this row: band bar + implied point
+    var rx = X(log10(r.tvl_usd));
+    s += '<line x1="' + rx + '" y1="' + Y(log10(r.band_lo_usd)) + '" x2="' + rx + '" y2="' + Y(log10(r.band_hi_usd)) + '" class="bandbar"/>' +
+      '<rect x="' + (rx - 5) + '" y="' + (Y(log10(r.implied_value_usd)) - 5) + '" width="10" height="10" class="here" transform="rotate(45 ' + rx + ' ' + Y(log10(r.implied_value_usd)) + ')"/>';
+    s += '</svg><p class="chartcap">Dots: the ' + comps.length + ' traded comps. Line: the fitted size curve. Diamond: this row.</p>';
+    return s;
+  }
+  function axisMoney(lg) {
+    if (lg >= 9) return '$' + Math.pow(10, lg - 9) + 'B';
+    if (lg >= 6) return '$' + Math.pow(10, lg - 6) + 'M';
+    if (lg >= 3) return '$' + Math.pow(10, lg - 3) + 'K';
+    return '$' + Math.pow(10, lg);
+  }
+
   function openDetail(slug) {
     var r = null;
     rows.forEach(function (x) { if (x.slug === slug) r = x; });
@@ -296,15 +348,22 @@
       '<h3>Why this number — the formula, step by step</h3>' +
       '<div class="formula">' +
       fmtUsd(base) + ' <span class="op">TVL-only curve ×</span> ' + r.growth_factor.toFixed(2) + '× <span class="op">growth ×</span> ' +
-      r.age_factor.toFixed(2) + '× <span class="op">age ×</span> ' + r.chains_factor.toFixed(2) + '× <span class="op">chains ×</span> ' +
+      r.age_factor.toFixed(2) + '× <span class="op">age ×</span> ' +
       r.category_factor.toFixed(2) + '× <span class="op">category offset</span><br>' +
       '<span class="op">=</span> <b>' + fmtUsd(r.implied_value_usd) + '</b>' +
       '<span class="op"> · band ' + fmtUsd(r.band_lo_usd) + '–' + fmtUsd(r.band_hi_usd) + ' (×/÷ ' + Math.pow(10, DATA.curve.sigma).toFixed(2) + ')</span>' +
       '</div>' +
       '<p class="peerline">Curve multiple <b>' + fmtMult(r.curve_multiple) + '</b> · peer multiple <b>' + fmtMult(r.peer_multiple) + '</b> (' + esc(peerSrc) + '). The peer multiple is evidence, not the price.</p>' +
+      '<h3>Nearest traded comps — check the price against real neighbours</h3>' +
+      '<table class="near"><thead><tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">mcap / TVL</th></tr></thead><tbody>' +
+      r.nearest.map(function (n) {
+        return '<tr><td>' + esc(n.name) + '</td><td>' + esc(n.category || '—') + '</td><td class="num">' + fmtUsd(n.tvl_usd) + '</td><td class="num">' + fmtUsd(n.mcap_usd) + '</td><td class="num">' + n.ratio.toFixed(2) + '×</td></tr>';
+      }).join('') + '</tbody></table>' +
+      '<h3>Where this row sits on the size curve</h3>' +
+      powerChart(r) +
       '<h3>Farm economics — $1,000 ticket</h3>' +
       '<div class="formula">' +
-      'Expected airdrop ' + fmtUsd(r.expected_usd) + ' <span class="op">= implied × 7.5% × $1,000 ÷ (25% of TVL)</span><br>' +
+      'Expected airdrop ' + fmtUsd(r.expected_usd) + ' <span class="op">= implied × 7.5% × $1,000 ÷ (25% of TVL) × ' + Math.round(r.odds * 100) + '% launch odds</span><br>' +
       'Cost ' + fmtUsd(r.cost_usd) + ' <span class="op">= gas + $1,000 at 8%/yr for the hold</span><br>' +
       '<span class="op">Net</span> <b>' + fmtSigned(r.net_usd) + '</b> <span class="op">→ verdict</span> <b>' + r.verdict + '</b>' +
       '</div>' +
@@ -316,7 +375,7 @@
           '<span class="ct">Cost: <b>' + esc(p.cost) + '</b> · Time: <b>' + esc(p.time) + '</b></span></li>';
       }).join('') +
       '</ol>' +
-      '<p class="hint">Token status: no token recorded (no market cap, no CoinGecko id, no symbol in the snapshot). Not financial advice.</p>';
+      '<p class="hint">Token status: no token recorded. Not financial advice.</p>';
     $('detail').innerHTML = html;
     $('drawer').hidden = false;
     render();
