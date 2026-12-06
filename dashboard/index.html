@@ -18,21 +18,24 @@
   <dl class="stats" id="stats"></dl>
 </header>
 
+<p class="strip" id="strip"></p>
+<p class="ledger" id="ledger"></p>
+
 <section class="method" aria-label="How the radar scores">
   <h2>HOW IT SCORES — READ THIS FIRST</h2>
-  <p><b>Implied value = TVL × category multiple × growth × maturity × breadth.</b>
-  The multiple is the median market-cap/TVL of the token-bearing protocols in the same category,
-  computed from this snapshot (128 comps with a positive market cap; global median 0.214). A category with fewer than 3 comps
-  falls back to the global median. Growth is the 7-day TVL change, clamped to −60…+120%.
-  Maturity rewards age up to 3 years. Breadth rewards multi-chain reach (0.965–1.10).
-  Capped at $100B. <b>No name is ever special-cased</b> — one formula scores every row, and each
-  row shows its own breakdown.</p>
-  <p><b>What counts as pre-token:</b> DefiLlama records no token (no market cap, no CoinGecko id,
-  no symbol) — written as “no token recorded”, because DefiLlama is not absolute proof. The board
-  covers all 40 watchlist protocols (TVL ≥ $50M) plus every smaller pre-token protocol that passes
-  the watchlist's own filter (no versioned names, no wrapped/staked/bridged products, no exchanges).
-  Protocols whose token already trades sit apart, at the market's own value, as a benchmark.</p>
+  <ul>
+    <li><b>Implied value comes from a size curve fitted on this snapshot</b> (113 traded comps) — TVL 10× higher is worth only ~3× more, not 10×.</li>
+    <li><b>Every number is tested held-out</b> — leave-one-out and walk-forward errors are printed below, next to the flat-median baseline.</li>
+    <li><b>Odds and farm verdicts are separate columns</b> — odds are the share of protocols this age that already have a token.</li>
+  </ul>
+  <details>
+    <summary>Full method, validation and assumptions</summary>
+    <div id="method-full"></div>
+  </details>
 </section>
+
+<p class="valid" id="valid"></p>
+<p class="econsum" id="econsum"></p>
 
 <div class="toolbar" role="search">
   <div class="tabs" role="tablist" aria-label="Board view">
@@ -43,6 +46,7 @@
   <select id="f-cat" aria-label="Filter by category"><option value="">All categories</option></select>
   <select id="f-chain" aria-label="Filter by chain"><option value="">All chains</option></select>
   <label class="check"><input type="checkbox" id="f-watch"> Watchlist only</label>
+  <label class="check"><input type="checkbox" id="f-farm"> FARM only</label>
 </div>
 
 <main>
@@ -58,6 +62,9 @@
           <th data-sort="tvl_usd" class="num">TVL</th>
           <th data-sort="change_7d" class="num">7d</th>
           <th data-sort="age_days" class="num">Age</th>
+          <th data-sort="odds" class="num">Odds</th>
+          <th data-sort="band_hi_usd" class="num">Band</th>
+          <th data-sort="verdict_rank" class="num">Verdict</th>
           <th data-sort="implied_value_usd" class="num sorted">Implied value</th>
         </tr>
       </thead>

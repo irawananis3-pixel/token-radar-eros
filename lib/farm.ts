@@ -1,6 +1,8 @@
 // Farm plans: one concrete plan per protocol, derived from its own record (category, main
-// chain, TVL, age). Six steps; every step names what it costs and how long it takes. Nothing
-// here is a list of protocol names — the same templates score every row.
+// chain, TVL, age). Six steps; every step names what it costs and how long it takes. The
+// weekly action, the hold and the claim follow the protocol's own category — a lender's week
+// is not a trader's week — so two protocols in different categories get different plans.
+// Nothing here is a list of protocol names — the same templates score every row.
 
 import type { SnapshotProtocol } from './model.ts';
 
@@ -39,8 +41,15 @@ function gasFor(chain: string): string {
   return 'about $2 of gas';
 }
 
+/** The same gas budget as a number, for the economics in lib/model.ts. */
+export function gasTxUsd(chain: string): number {
+  if (chain === 'Ethereum') return 12;
+  if (chain === 'Bitcoin') return 3;
+  return 2;
+}
+
 /** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
-function holdDaysFor(age: number | null): number {
+export function holdDaysFor(age: number | null): number {
   if (age === null) return 30;
   if (age < 180) return 60;
   if (age < 365) return 45;
@@ -99,6 +108,162 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   return `Open a $${capital} position in ${name} on ${chain} and keep it active.`;
 }
 
+/** The weekly action: one real thing to do each week, shaped by the category. */
+function weeklyActionFor(p: SnapshotProtocol, chain: string): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('curator') || c.includes('allocator') || c.includes('vault')) {
+    return `Check the vault's allocation on ${name} once a week — if the curator moved funds to a new strategy, add a small top-up of $10 so the wallet shows fresh activity.`;
+  }
+  if (c.includes('rwa') || c.includes('real world')) {
+    return `Once a week, check the yield accrued on the ${name} asset and the issuer's latest attestation — if a new tranche opens, add $10 to it.`;
+  }
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
+    return `Once a week, adjust the ${name} loan a little — repay $10 and borrow it back — so the position shows activity without changing its size.`;
+  }
+  if (c.includes('dex') || c.includes('swap') || c.includes('amm')) {
+    return `Swap $10–$25 through ${name}'s largest pool on ${chain} once a week, alternating direction, so the wallet reads as an active trader.`;
+  }
+  if (c.includes('yield') || c.includes('farm')) {
+    return `Once a week, claim the ${name} rewards and restake them into the same strategy on ${chain} instead of letting them sit.`;
+  }
+  if (c.includes('restak') || c.includes('staking')) {
+    return `Once a week, check the staking rewards on ${name} and restake them — never unstake the principal before the snapshot.`;
+  }
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('option')) {
+    return `Once a week, close the small hedged trade on ${name} and open a fresh one at the same size, so the account keeps trading.`;
+  }
+  if (c.includes('basis')) {
+    return `Once a week, check the funding rate on ${name}'s basis strategy — if it flips negative for two weeks, pause new deposits.`;
+  }
+  if (c.includes('prediction') || c.includes('betting')) {
+    return `Take one small position a week on a ${name} market on ${chain}, on an event you actually follow — never chase every market.`;
+  }
+  if (c.includes('stable')) {
+    return `Once a week, mint or redeem a small amount of the ${name} stable asset so the wallet shows the mint flow, not just a balance.`;
+  }
+  if (c.includes('insurance')) {
+    return `Once a week, check that the ${name} cover is still active and that no claim window opened — renew it before it lapses.`;
+  }
+  if (c.includes('payment')) {
+    return `Route at least one real payment a week through ${name} on ${chain} — a bill or a transfer you would make anyway.`;
+  }
+  if (c.includes('governance') || c.includes('incentive')) {
+    return `Vote on every ${name} proposal that opens, and comment once in the forum — voters are counted separately from holders.`;
+  }
+  if (c.includes('chain') || c.includes('infrastructure')) {
+    return `Use one ${name} app on ${chain} every week — a swap, a bridge or a vote — so the address is active across the ecosystem.`;
+  }
+  if (c.includes('bridge')) {
+    return `Bridge a small amount through ${name} to ${chain} once a week and use the bridged funds in an app there, not just hold them.`;
+  }
+  return `Do one real action on the protocol each week — a deposit, a swap, a vote or a claim — so the wallet reads as active, not parked.`;
+}
+
+/** What "hold" means for the category: the mistake that would break the position's history. */
+function holdTextFor(p: SnapshotProtocol, hold: number): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('curator') || c.includes('allocator') || c.includes('vault')) {
+    return `Leave the vault shares untouched for at least ${hold} days — withdrawing early resets the holding clock most curators count.`;
+  }
+  if (c.includes('rwa') || c.includes('real world')) {
+    return `Hold the ${name} asset for at least ${hold} days and keep the issuer's statements — airdrops for RWA check holding time, not trades.`;
+  }
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
+    return `Keep the ${name} loan open for at least ${hold} days and keep the health factor above 2 — a liquidation wipes the position and its history.`;
+  }
+  if (c.includes('dex') || c.includes('swap') || c.includes('amm')) {
+    return `Keep the liquidity in range for at least ${hold} days — if the price drifts out of range, rebalance once instead of withdrawing.`;
+  }
+  if (c.includes('yield') || c.includes('farm')) {
+    return `Let the ${name} strategy compound for at least ${hold} days without withdrawing — early exits usually forfeit the points.`;
+  }
+  if (c.includes('restak') || c.includes('staking')) {
+    return `Keep the stake locked for at least ${hold} days — unstaking early usually costs the rewards and the snapshot slot.`;
+  }
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('option')) {
+    return `Keep margin on ${name} for at least ${hold} days and never let the small trade run unhedged overnight.`;
+  }
+  if (c.includes('basis')) {
+    return `Hold the basis position for at least ${hold} days — the strategy only pays when funding stays positive for weeks.`;
+  }
+  if (c.includes('prediction') || c.includes('betting')) {
+    return `Keep the ${name} account funded for at least ${hold} days and settle each market instead of abandoning losing positions.`;
+  }
+  if (c.includes('stable')) {
+    return `Hold the ${name} stable asset for at least ${hold} days — issuers snapshot holders, not minters.`;
+  }
+  if (c.includes('insurance')) {
+    return `Keep the ${name} policy active for at least ${hold} days — a lapsed policy breaks the coverage history.`;
+  }
+  if (c.includes('payment')) {
+    return `Keep routing payments through ${name} for at least ${hold} days — volume is counted over the whole window, not one week.`;
+  }
+  if (c.includes('governance') || c.includes('incentive')) {
+    return `Stay locked in ${name}'s program for at least ${hold} days and vote on every proposal — voting weight grows with lock time.`;
+  }
+  if (c.includes('chain') || c.includes('infrastructure')) {
+    return `Keep the ${name} bridge position and weekly app use going for at least ${hold} days — one week of activity is not a pattern.`;
+  }
+  if (c.includes('bridge')) {
+    return `Keep using ${name} to ${chainOf(p)} for at least ${hold} days — a single bridge looks like a transfer, repeated ones look like usage.`;
+  }
+  return `Keep the position open for at least ${hold} days, so it is counted in more than one snapshot of activity.`;
+}
+
+/** Where the rewards are claimed for the category — and what to check first. */
+function claimTextFor(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('curator') || c.includes('allocator') || c.includes('vault')) {
+    return `When ${name} opens a rewards page, check it from the link on its own site — curator rewards are claimed per vault, not per wallet.`;
+  }
+  if (c.includes('rwa') || c.includes('real world')) {
+    return `When the issuer announces a distribution, claim from the link on its own site and check the asset is still attested before you sign.`;
+  }
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
+    return `When ${name} opens a points page, open it only from the link on its own site or official account, and claim there.`;
+  }
+  if (c.includes('dex') || c.includes('swap') || c.includes('amm')) {
+    return `When ${name} opens a rewards page, claim the trading rewards there — check the page from its own site, never from a reply.`;
+  }
+  if (c.includes('yield') || c.includes('farm')) {
+    return `When ${name} announces a distribution, claim from the link on its own site — rewards are usually per strategy, so check each one.`;
+  }
+  if (c.includes('restak') || c.includes('staking')) {
+    return `When ${name} opens a claim page, claim from the link on its own site — restaking rewards are claimed per position.`;
+  }
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('option')) {
+    return `When ${name} announces trading rewards, claim from the link on its own site and check the amount against your own trade history.`;
+  }
+  if (c.includes('basis')) {
+    return `When ${name} opens a rewards page, claim from the link on its own site — basis rewards settle per epoch, so check the epoch dates.`;
+  }
+  if (c.includes('prediction') || c.includes('betting')) {
+    return `When a ${name} market settles, claim the winnings from the market page itself — never from a link someone DMs you.`;
+  }
+  if (c.includes('stable')) {
+    return `When the issuer announces a holder reward, claim from the link on its own site and confirm the stable asset is still pegged.`;
+  }
+  if (c.includes('insurance')) {
+    return `When a ${name} claim window opens, file from the link on its own site and keep the policy number ready.`;
+  }
+  if (c.includes('payment')) {
+    return `When ${name} announces cashback or rewards, claim from the link on its own site — check the payout goes to the same wallet.`;
+  }
+  if (c.includes('governance') || c.includes('incentive')) {
+    return `When ${name} opens a rewards claim, claim from the link on its own site — voter rewards are separate from staking rewards.`;
+  }
+  if (c.includes('chain') || c.includes('infrastructure')) {
+    return `When ${name} announces ecosystem rewards, claim from the link on its own site and check which app's activity it counts.`;
+  }
+  if (c.includes('bridge')) {
+    return `When ${name} opens a rewards page, claim from the link on its own site — bridge rewards are usually per route, so check each route.`;
+  }
+  return `When the protocol announces a points page or a rewards page, open it only from the link on its own site or official account, and claim there.`;
+}
+
 /**
  * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived
  * from the protocol's own record (category, chains, TVL, age), never from a hand-written list.
@@ -109,9 +274,12 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const hold = holdDaysFor(age);
   const gas = gasFor(chain);
   const action = actionFor(p, capital, chain);
+  const weekly = weeklyActionFor(p, chain);
+  const holdText = holdTextFor(p, hold);
+  const claim = claimTextFor(p);
   return [
     {
-      text: `Open a fresh wallet that holds only the funds you plan to farm, and write its seed phrase on paper, never in a screenshot or a chat.`,
+      text: `Open a fresh wallet that holds only the funds you plan to farm on ${chain}, and write its seed phrase on paper, never in a screenshot or a chat.`,
       cost: 'nothing to set up, plus gas for the first deposit',
       time: '5 minutes',
     },
@@ -121,17 +289,17 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '15 minutes to set up',
     },
     {
-      text: `Do one real action on the protocol each week — a deposit, a swap, a vote or a claim — so the wallet reads as active, not parked.`,
+      text: weekly,
       cost: `${gas} a week`,
       time: '10 minutes a week',
     },
     {
-      text: `Keep the position open for at least ${hold} days, so it is counted in more than one snapshot of activity.`,
+      text: holdText,
       cost: `the $${capital} stays in the position`,
       time: `${hold} days`,
     },
     {
-      text: `When the protocol announces a points page or a rewards page, open it only from the link on its own site or official account, and claim there.`,
+      text: claim,
       cost: 'nothing to check, and never pay anyone to claim for you',
       time: '10 minutes',
     },

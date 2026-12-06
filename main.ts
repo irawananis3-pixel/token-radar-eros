@@ -79,10 +79,20 @@ for (const name of shots) {
 }
 
 // The dossier is written last: the scorer rebuilds it from this /output and compares bytes.
-writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
+const dossierBytes = buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } });
+writeFileSync(join(out, 'dossier.json'), dossierBytes);
+// The dossier's own size goes back into data.js for the page's integrity strip. data.js is
+// not part of the dossier's text (only dashboard/ is), so this rewrite cannot change it.
+radar.dossier_bytes = dossierBytes.length;
+writeFileSync(join(out, 'data.js'), dataScript(radar));
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: global multiple ${radar.global_multiple} from ${radar.comp_count} comps\n` +
+    `token radar: global multiple ${radar.global_multiple} from ${radar.comp_count} comps; size curve from ${radar.curve.n_comps} comps: log10(mcap) = ${radar.curve.intercept} + ${radar.curve.slope_tvl}·log10(TVL) + ${radar.curve.coef_growth}·growth + ${radar.curve.coef_age}·age + ${radar.curve.coef_chains}·log10(1+chains), sigma ${radar.curve.sigma}, R2 ${radar.curve.r2}\n` +
+    `token radar: held-out LOO RMSLE ${radar.validation.loo_rmsle} (flat ${radar.validation.loo_flat_rmsle}, n=${radar.validation.loo_n}); walk-forward ${radar.validation.walk_forward.map((w) => `${w.cutoff_days}d ${w.rmsle} vs flat ${w.flat_rmsle} (n=${w.test})`).join('; ')}\n` +
+    `token radar: Spearman(implied, TVL) ${radar.spearman_tvl}\n` +
+    `token radar: launch odds ${radar.odds_table.map((b) => `${b.key} ${b.rate} (${b.with_token}/${b.n})`).join(', ')}\n` +
+    `token radar: farm verdicts FARM ${radar.econ_summary.farm} / THIN ${radar.econ_summary.thin} / SKIP ${radar.econ_summary.skip}\n` +
+    `token radar: ledger ${radar.ledger.total} = ${radar.ledger.lanes.map((l) => `${l.count} ${l.label}`).join(' + ')} (balanced: ${radar.ledger.balanced})\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
