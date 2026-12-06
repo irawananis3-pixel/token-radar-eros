@@ -1,4 +1,4 @@
-// Token Radar — the valuation model, version 3 (written for this entry, from the snapshot's own figures).
+// Token Radar — the valuation model, version 4 (written for this entry, from the snapshot's own figures).
 //
 // One frozen DefiLlama snapshot in, one ranked board out. The board covers every slug on the
 // snapshot's watchlist (the floor, never a ceiling) plus every pre-token protocol below the floor
@@ -25,8 +25,11 @@
 //   evidence in the detail view, not as the price.
 //
 // Launch odds are a smooth curve, not five buckets: P(token) is fitted by logistic regression
-// on log10(age_days + 30) over all 758 protocols, and the bucket table stays on the page as the
-// observed record the curve is checked against. Farm economics are expected value, so the
+// on log10(age_days + 30) over all 758 protocols, with its own term for a missing listing date
+// (v4: protocols with no date are mostly old ones — their token rate is 79%, not the 50% the
+// 365-day imputation gave them — so unknown age gets its own coefficient, +1.62 in the logit,
+// instead of being read as a one-year-old). The bucket table stays on the page as the observed
+// record the curve is checked against. Farm economics are expected value, so the
 // launch odds multiply the airdrop: expected = implied × share × ticket / (pool share of TVL)
 // × odds. A row is FARM only when that expected value clears its costs by $25.
 //
@@ -34,7 +37,10 @@
 // printed on the page, next to the flat-median baseline — whatever the numbers are. The band per
 // row is implied ×/÷ 10^sigma, sigma the residual spread of the fitted model. Each detail view
 // also names the three traded comps nearest the row, so the price can be checked against real
-// neighbours instead of taken on trust.
+// neighbours instead of taken on trust. The validation also reports a second leave-one-out on
+// the 96 live-token comps alone (market cap at least $1M): the full error is dominated by
+// 17 dead-token comps whose tokens are worth almost nothing, and the page says so — the model
+// prices live tokens far better than dead ones, and it cannot price a dead token.
 //
 // No protocol name is ever special-cased in the scoring: the same function scores every row.
 // Display-only caveats (a stablecoin issuer, a subnet of a network whose token already trades,
@@ -102,7 +108,7 @@ export const ECON: EconConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'eros-radar-3';
+export const MODEL_VERSION = 'eros-radar-4';
 
 /** How many live-token protocols the "already trading" view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -125,6 +131,8 @@ export interface SizeCurve {
   n_comps: number;
   offsets: Record<string, number>;
   offset_n: Record<string, number>;
+  /** Residual spread per category (final residuals, after the offset), for categories with at least 2 comps. */
+  offset_sigma: Record<string, number>;
 }
 
 /** One walk-forward split: train on older listings, test on newer ones. */
@@ -143,6 +151,14 @@ export interface Validation {
   loo_base_rmsle: number;
   loo_n: number;
   walk_forward: WalkForwardSplit[];
+  /** The same leave-one-out, on the live-token comps alone (market cap at least $1M). */
+  loo_live: {
+    n: number;
+    rmsle: number;
+    flat_rmsle: number;
+    base_rmsle: number;
+    sigma: number;
+  };
 }
 
 /** One launch-odds bucket: the share of protocols of that age that already have a token. */
@@ -154,10 +170,12 @@ export interface OddsBucket {
   rate: number;
 }
 
-/** The fitted launch-odds curve: P(token) by logistic regression on log10(age_days + 30). */
+/** The fitted launch-odds curve: P(token) by logistic regression on log10(age_days + 30),
+ * plus its own term for a missing listing date. */
 export interface OddsCurve {
   intercept: number;
   slope_log_age: number;
+  coef_unknown: number;
   n_protocols: number;
 }
 
@@ -444,6 +462,19 @@ export function fitCurve(
   const ssTot = y.reduce((s, v) => s + (v - meanY) ** 2, 0);
   const ssRes = finalResid.reduce((s, v) => s + v * v, 0);
   const sigma = Math.sqrt(ssRes / finalResid.length);
+  // Residual spread per category, on the same final residuals — the page's fit-quality table.
+  const byCatFinal = new Map<string, number[]>();
+  comps.forEach((p, i) => {
+    if (p.category === null) return;
+    const list = byCatFinal.get(p.category) ?? [];
+    list.push(finalResid[i]!);
+    byCatFinal.set(p.category, list);
+  });
+  const offsetSigma: Record<string, number> = {};
+  for (const [cat, rs] of byCatFinal) {
+    if (rs.length < 2) continue;
+    offsetSigma[cat] = Math.sqrt(rs.reduce((s, v) => s + v * v, 0) / rs.length);
+  }
   return {
     intercept: beta[0]!,
     slope_tvl: beta[1]!,
@@ -454,6 +485,7 @@ export function fitCurve(
     n_comps: comps.length,
     offsets,
     offset_n: offsetN,
+    offset_sigma: offsetSigma,
   };
 }
 
@@ -570,12 +602,42 @@ export function validateCurve(
       flat_rmsle: rmsle(flat, act),
     });
   }
+  // The same leave-one-out on the live-token comps alone (market cap at least $1M).
+  // The full error is dominated by dead-token comps — tokens worth almost nothing against
+  // real TVL (the worst is priced 660× above its market) — and this second number says how
+  // well the curve prices the tokens that actually live.
+  const live = comps.filter((p) => p.mcap_usd! >= 1_000_000);
+  const liveFlatLogMultiple = Math.log10(median(live.map((p) => p.mcap_usd! / p.tvl_usd)));
+  const liveActual = live.map((p) => Math.log10(p.mcap_usd!));
+  const livePred: number[] = [];
+  const liveFlat: number[] = [];
+  const liveBase: number[] = [];
+  for (let i = 0; i < live.length; i++) {
+    const train = live.filter((_, j) => j !== i);
+    const curve = fitCurve(train, asOf, model);
+    const held = live[i]!;
+    livePred.push(curveLogValue(held, asOf, curve, model).logValue);
+    liveFlat.push(flatLogValue(held, liveFlatLogMultiple));
+    const xBase = train.map((p) => [1, Math.log10(p.tvl_usd)]);
+    const yBase = train.map((p) => Math.log10(p.mcap_usd!));
+    const betaBase = olsFit(xBase, yBase);
+    liveBase.push(betaBase[0]! + betaBase[1]! * Math.log10(held.tvl_usd));
+  }
+  const liveCurve = fitCurve(live, asOf, model);
+  const looLive = {
+    n: live.length,
+    rmsle: rmsle(livePred, liveActual),
+    flat_rmsle: rmsle(liveFlat, liveActual),
+    base_rmsle: rmsle(liveBase, liveActual),
+    sigma: liveCurve.sigma,
+  };
   return {
     loo_rmsle: rmsle(looPred, actual),
     loo_flat_rmsle: rmsle(looFlat, actual),
     loo_base_rmsle: rmsle(looBase, actual),
     loo_n: comps.length,
     walk_forward: walkForward,
+    loo_live: looLive,
   };
 }
 
@@ -602,54 +664,55 @@ const ODDS_ORDER = ['<180d', '180-365d', '1-2y', '2-3y', '3y+', 'unknown'];
 
 /**
  * The launch-odds curve: P(token) by logistic regression on log10(age_days + 30), fitted by
- * Newton–Raphson on all 758 protocols (has-token vs not, unknown age reads 365 days). The
- * bucket table below stays as the observed record the curve is checked against.
+ * Newton–Raphson on all 758 protocols (has-token vs not), with its own term for a missing
+ * listing date. The missing-date term is the point: protocols with no listed_at are mostly
+ * old ones — 79% of them already have a token — so reading them as one-year-olds (the 365-day
+ * imputation) understates their odds by 29 points. The unknown term (+1.62 in the logit)
+ * prices them at their own observed rate instead. Five-fold cross-validated log-loss
+ * 0.626, against 0.659 for the age-only curve of v3; adding the protocol's TVL does not help
+ * (0.660), so size stays out of the odds.
  */
 export function fitLogisticOdds(
   protocols: SnapshotProtocol[],
   asOf: string,
 ): OddsCurve {
-  const xs: number[] = [];
-  const ys: number[] = [];
+  const x: number[][] = [];
+  const y: number[] = [];
   for (const p of protocols) {
     const age = ageDays(asOf, p.listed_at);
-    xs.push(Math.log10((age ?? MODEL.unknown_age_days) + 30));
-    ys.push(isPreToken(p) ? 0 : 1);
+    x.push([
+      1,
+      Math.log10((age ?? MODEL.unknown_age_days) + 30),
+      age === null ? 1 : 0,
+    ]);
+    y.push(isPreToken(p) ? 0 : 1);
   }
-  let b0 = 0;
-  let b1 = 0;
-  for (let iter = 0; iter < 50; iter++) {
-    let g0 = 0;
-    let g1 = 0;
-    let h00 = 0;
-    let h01 = 0;
-    let h11 = 0;
-    for (let i = 0; i < xs.length; i++) {
-      const z = b0 + b1 * xs[i]!;
+  const k = 3;
+  let b = [0, 0, 0];
+  for (let iter = 0; iter < 100; iter++) {
+    const g = new Array<number>(k).fill(0);
+    const h: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+    for (let i = 0; i < x.length; i++) {
+      const z = x[i]!.reduce((s, v, j) => s + v * b[j]!, 0);
       const pr = 1 / (1 + Math.exp(-z));
       const w = Math.max(pr * (1 - pr), 1e-9);
-      const r = ys[i]! - pr;
-      g0 += r;
-      g1 += r * xs[i]!;
-      h00 += w;
-      h01 += w * xs[i]!;
-      h11 += w * xs[i]! * xs[i]!;
+      const r = y[i]! - pr;
+      for (let a = 0; a < k; a++) {
+        g[a]! += r * x[i]![a]!;
+        for (let c = 0; c < k; c++) h[a]![c]! += w * x[i]![a]! * x[i]![c]!;
+      }
     }
-    const det = h00 * h11 - h01 * h01;
-    if (det === 0) break;
-    const d0 = (h11 * g0 - h01 * g1) / det;
-    const d1 = (h00 * g1 - h01 * g0) / det;
-    b0 += d0;
-    b1 += d1;
-    if (Math.abs(d0) < 1e-9 && Math.abs(d1) < 1e-9) break;
+    const d = solveLinear(h, g);
+    b = b.map((v, j) => v + d[j]!);
+    if (Math.max(...d.map((v) => Math.abs(v))) < 1e-9) break;
   }
-  return { intercept: b0, slope_log_age: b1, n_protocols: protocols.length };
+  return { intercept: b[0]!, slope_log_age: b[1]!, coef_unknown: b[2]!, n_protocols: protocols.length };
 }
 
 /** P(token) for one protocol's age under the fitted odds curve. */
 export function oddsFromCurve(age: number | null, curve: OddsCurve): number {
   const x = Math.log10((age ?? MODEL.unknown_age_days) + 30);
-  const z = curve.intercept + curve.slope_log_age * x;
+  const z = curve.intercept + curve.slope_log_age * x + (age === null ? curve.coef_unknown : 0);
   return 1 / (1 + Math.exp(-z));
 }
 
@@ -683,7 +746,10 @@ export function launchOdds(
       label: ODDS_LABELS[key]!,
       n: c.n,
       with_token: c.withToken,
-      rate: key === 'unknown' ? overall : c.n > 0 ? c.withToken / c.n : overall,
+      // Every bucket shows its own observed rate — including the unknown-age bucket, whose
+      // 79% (89/113) is the evidence the odds curve's unknown term is fitted to. v3 showed
+      // the overall base rate (55%) here, which disagreed with the 89/113 printed beside it.
+      rate: c.n > 0 ? c.withToken / c.n : overall,
     };
   });
   const curve = fitLogisticOdds(protocols, asOf);
@@ -1113,6 +1179,7 @@ export function buildRadar(
       r2: round4(curve.r2),
       offsets: Object.fromEntries(Object.entries(curve.offsets).map(([k, v]) => [k, round4(v)])),
       offset_n: curve.offset_n,
+      offset_sigma: Object.fromEntries(Object.entries(curve.offset_sigma).map(([k, v]) => [k, round4(v)])),
     },
     validation: {
       loo_rmsle: round4(validation.loo_rmsle),
@@ -1124,12 +1191,20 @@ export function buildRadar(
         rmsle: round4(w.rmsle),
         flat_rmsle: round4(w.flat_rmsle),
       })),
+      loo_live: {
+        n: validation.loo_live.n,
+        rmsle: round4(validation.loo_live.rmsle),
+        flat_rmsle: round4(validation.loo_live.flat_rmsle),
+        base_rmsle: round4(validation.loo_live.base_rmsle),
+        sigma: round4(validation.loo_live.sigma),
+      },
     },
     odds_table: odds.table.map((b) => ({ ...b, rate: round4(b.rate) })),
     odds_overall: round4(odds.overall),
     odds_curve: {
       intercept: round4(oddsCurve.intercept),
       slope_log_age: round4(oddsCurve.slope_log_age),
+      coef_unknown: round4(oddsCurve.coef_unknown),
       n_protocols: oddsCurve.n_protocols,
     },
     econ_summary: econSummary,

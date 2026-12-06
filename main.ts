@@ -89,7 +89,7 @@ writeFileSync(join(out, 'data.js'), dataScript(radar));
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
     `token radar: global multiple ${radar.global_multiple} from ${radar.comp_count} comps; size curve from ${radar.curve.n_comps} comps: log10(mcap) = ${radar.curve.intercept} + ${radar.curve.slope_tvl}·log10(TVL) + ${radar.curve.coef_growth}·growth + ${radar.curve.coef_age_log}·log10(age_days+30), sigma ${radar.curve.sigma}, R2 ${radar.curve.r2}\n` +
-    `token radar: launch odds curve P(token) = logistic(${radar.odds_curve.intercept} + ${radar.odds_curve.slope_log_age}·log10(age_days+30)) on ${radar.odds_curve.n_protocols} protocols\n` +
+    `token radar: launch odds curve P(token) = logistic(${radar.odds_curve.intercept} + ${radar.odds_curve.slope_log_age}·log10(age_days+30) + ${radar.odds_curve.coef_unknown}·[age unknown]) on ${radar.odds_curve.n_protocols} protocols\n` +
     `token radar: held-out LOO RMSLE ${radar.validation.loo_rmsle} (flat ${radar.validation.loo_flat_rmsle}, n=${radar.validation.loo_n}); walk-forward ${radar.validation.walk_forward.map((w) => `${w.cutoff_days}d ${w.rmsle} vs flat ${w.flat_rmsle} (n=${w.test})`).join('; ')}\n` +
     `token radar: Spearman(implied, TVL) ${radar.spearman_tvl}\n` +
     `token radar: launch odds ${radar.odds_table.map((b) => `${b.key} ${b.rate} (${b.with_token}/${b.n})`).join(', ')}\n` +

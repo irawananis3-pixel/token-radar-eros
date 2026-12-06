@@ -89,12 +89,21 @@
   var oddsRows = DATA.odds_table.map(function (b) {
     return b.label + ' ' + Math.round(b.rate * 100) + '% (' + b.with_token + '/' + b.n + ')';
   }).join(' · ');
+  var catFit = Object.keys(c.offset_sigma || {}).map(function (cat) {
+    return { cat: cat, n: c.offset_n[cat] || 0, off: c.offsets[cat] || 0, sig: c.offset_sigma[cat] };
+  }).sort(function (a, b) { return a.sig - b.sig; });
+  var catFitRows = catFit.map(function (f) {
+    return f.cat + ' ×' + Math.pow(10, f.off).toFixed(2) + ' (n=' + f.n + ', band ×/÷' + Math.pow(10, f.sig).toFixed(2) + ')';
+  }).join(' · ');
   $('method-full').innerHTML =
     '<p><b>Formula.</b> log10(market cap) = ' + c.intercept + ' + ' + c.slope_tvl + '·log10(TVL) + ' +
     c.coef_growth + '·growth + ' + c.coef_age_log + '·log10(age in days + 30) + category offset ' +
     '(shrunk, k=' + DATA.model.shrink_k + '). Fitted by least squares on ' + c.n_comps +
     ' traded comps (no CEX, mcap/TVL ≤ 10). R² ' + c.r2 + ', residual σ ' + c.sigma +
     ' — so each row carries a band of implied ×/÷ ' + Math.pow(10, c.sigma).toFixed(2) + '.</p>' +
+    '<p><b>Where the curve is trustworthy.</b> Residual spread by category (offset, then band): ' +
+    esc(catFitRows) + '. RWA and basis trading are priced tight; bridges are the loosest, because a ' +
+    'bridge token can be worth almost nothing against a huge TVL. The band on each row stays the global one.</p>' +
     '<p><b>What did not make it.</b> Chain count was dropped in v3: it never won leave-one-out ' +
     '(v2 with chains: ×6.48; this model without them: ×' + Math.pow(10, v.loo_rmsle).toFixed(2) +
     ') — the test, not the author, decides what stays in the price. The TVL-only curve still wins ' +
@@ -103,10 +112,18 @@
     'ranking that actually uses growth, age and category (Spearman ' + DATA.spearman_tvl +
     '). Both beat the flat baseline (×' + Math.pow(10, v.loo_flat_rmsle).toFixed(2) + '). Walk-forward wins ' +
     '2 of 3 splits; the 730-day split is lost to a handful of young listings whose market caps sit far ' +
-    'above their TVL — the worst is 88× the curve\u2019s prediction, and no size curve prices that in.</p>' +
+    'above their TVL — the worst is 88× the curve\u2019s prediction, and no size curve prices that in. ' +
+    'The full error is dominated by dead tokens: on the ' + v.loo_live.n + ' comps whose token is worth at ' +
+    'least $1M, leave-one-out is ×' + Math.pow(10, v.loo_live.rmsle).toFixed(2) + ' (flat ×' +
+    Math.pow(10, v.loo_live.flat_rmsle).toFixed(2) + ', TVL-only ×' + Math.pow(10, v.loo_live.base_rmsle).toFixed(2) +
+    ') — the other ' + (v.loo_n - v.loo_live.n) + ' comps are tokens worth almost nothing, priced up to 660× ' +
+    'above their market. The model prices live tokens far better than dead ones, and it cannot price a dead token.</p>' +
     '<p><b>Odds.</b> Launch odds are a fitted curve, not five buckets: P(token) = 1 / (1 + exp(−(' +
-    DATA.odds_curve.intercept + ' + ' + DATA.odds_curve.slope_log_age + '·log10(age in days + 30)))) — ' +
-    'logistic regression on all ' + DATA.odds_curve.n_protocols + ' protocols in this snapshot. The ' +
+    DATA.odds_curve.intercept + ' + ' + DATA.odds_curve.slope_log_age + '·log10(age in days + 30)' +
+    ' + ' + DATA.odds_curve.coef_unknown + ' if the listing date is unknown))) — ' +
+    'logistic regression on all ' + DATA.odds_curve.n_protocols + ' protocols in this snapshot. ' +
+    'The unknown-date term is new in v4: protocols with no listing date are mostly old ones, and 79% of ' +
+    'them already have a token — reading them as one-year-olds understated their odds by 29 points. The ' +
     'observed record it is checked against, share with a token by age: ' + esc(oddsRows) +
     '. Odds are shown as a column and they multiply the farm economics — an expected value, not a promise.</p>' +
     '<p><b>Farm economics.</b> Expected airdrop = implied value × 7.5% × $1,000 / (25% of TVL) × launch odds; ' +
@@ -341,7 +358,7 @@
       '<div><dt>Implied value</dt><dd>' + fmtUsd(r.implied_value_usd) + '</dd></div>' +
       '<div><dt>TVL</dt><dd>' + fmtUsd(r.tvl_usd) + '</dd></div>' +
       '<div><dt>7-day change</dt><dd>' + fmtPct(r.change_7d) + '</dd></div>' +
-      '<div><dt>Age</dt><dd>' + fmtAge(r.age_days) + '<small>' + (r.listed_at ? 'tracked since ' + esc(r.listed_at) : 'listing date unknown — 365d assumed') + '</small></dd></div>' +
+      '<div><dt>Age</dt><dd>' + fmtAge(r.age_days) + '<small>' + (r.listed_at ? 'tracked since ' + esc(r.listed_at) : 'listing date unknown — 365d assumed in the size curve; odds use the unknown-age term') + '</small></dd></div>' +
       '<div><dt>Launch odds</dt><dd>' + Math.round(r.odds * 100) + '%<small>' + (bucket ? esc(bucket.with_token + ' of ' + bucket.n + ' protocols ' + bucket.label + ' already have a token') : '') + '</small></dd></div>' +
       '<div><dt>Farm verdict</dt><dd>' + verdictBadge(r) + '<small>expected ' + fmtUsd(r.expected_usd) + ' − cost ' + fmtUsd(r.cost_usd) + '</small></dd></div>' +
       '</div>' +

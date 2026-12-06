@@ -26,12 +26,12 @@ function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
 }
 
-/** How much capital one farm position needs, from the protocol's own TVL. */
+/** How much capital one farm position needs: the $1,000 ticket the farm economics in
+ * lib/model.ts prices. The steps and the economics use the same ticket — v3's steps said
+ * $50–$250 by TVL while the economics priced a $1,000 ticket, so the plan and its own
+ * expected value told two different stories. */
 function capitalFor(p: SnapshotProtocol): number {
-  if (p.tvl_usd >= 5_000_000_000) return 250;
-  if (p.tvl_usd >= 1_000_000_000) return 200;
-  if (p.tvl_usd >= 100_000_000) return 100;
-  return 50;
+  return 1000;
 }
 
 /** A rough gas budget for one transaction on the protocol's main chain. */
