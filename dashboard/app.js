@@ -87,7 +87,10 @@
   // ---- full method (details) ----
   var c = DATA.curve;
   var oddsRows = DATA.odds_table.map(function (b) {
-    return b.label + ' ' + Math.round(b.rate * 100) + '% (' + b.with_token + '/' + b.n + ')';
+    var obs = Math.round(b.rate * 100);
+    var pooled = Math.round(b.pooled_rate * 100);
+    var shown = pooled === obs ? obs + '%' : obs + '% observed, ' + pooled + '% pooled';
+    return b.label + ' ' + shown + ' (' + b.with_token + '/' + b.n + ')';
   }).join(' · ');
   var catFit = Object.keys(c.offset_sigma || {}).map(function (cat) {
     return { cat: cat, n: c.offset_n[cat] || 0, off: c.offsets[cat] || 0, sig: c.offset_sigma[cat] };
@@ -95,12 +98,41 @@
   var catFitRows = catFit.map(function (f) {
     return f.cat + ' ×' + Math.pow(10, f.off).toFixed(2) + ' (n=' + f.n + ', band ×/÷' + Math.pow(10, f.sig).toFixed(2) + ')';
   }).join(' · ');
+  // One row's band factor from its category's shrunk spread (same k as the offsets).
+  function shrunkBand(cat) {
+    var sig = DATA.curve.offset_sigma[cat];
+    var n = DATA.curve.offset_n[cat];
+    if (sig === undefined || n === undefined || n < 2) return Math.pow(10, DATA.curve.sigma).toFixed(2);
+    var k = DATA.model.shrink_k;
+    var s = Math.sqrt((n * sig * sig + k * DATA.curve.sigma * DATA.curve.sigma) / (n + k));
+    return Math.pow(10, s).toFixed(2);
+  }
+  // Consecutive age buckets (not unknown) sharing one pooled rate with different observed rates.
+  function pooledGroups() {
+    var groups = [];
+    var age = DATA.odds_table.filter(function (b) { return b.key !== 'unknown'; });
+    var i = 0;
+    while (i < age.length) {
+      var j = i;
+      while (j + 1 < age.length && age[j + 1].pooled_rate === age[i].pooled_rate) j++;
+      if (j > i) groups.push(age.slice(i, j + 1));
+      i = j + 1;
+    }
+    return groups;
+  }
+  var poolNote = pooledGroups().map(function (g) {
+    var labels = g.map(function (b) { return b.label; }).join(' and ');
+    var obs = g.map(function (b) { return Math.round(b.rate * 100) + '%'; }).join(' and ');
+    var n = g.reduce(function (s, b) { return s + b.n; }, 0);
+    return labels + ' are pooled at ' + Math.round(g[0].pooled_rate * 100) + '% (observed ' + obs + ' on ' + n + ' protocols — the difference is noise, so one rate covers both)';
+  }).join('; ');
+  var unknownBucket = DATA.odds_table.filter(function (b) { return b.key === 'unknown'; })[0];
   $('method-full').innerHTML =
     '<p><b>Formula.</b> log10(market cap) = ' + c.intercept + ' + ' + c.slope_tvl + '·log10(TVL) + ' +
     c.coef_growth + '·growth + category offset ' +
     '(shrunk, k=' + DATA.model.shrink_k + '). Fitted by least squares on ' + c.n_comps +
     ' traded comps (no CEX, mcap/TVL ≤ 10). R² ' + c.r2 + ', residual σ ' + c.sigma +
-    ' — so each row carries a band of expected value ×/÷ ' + Math.pow(10, c.sigma).toFixed(2) + '. ' +
+    ' — so each row carries a band of expected value ×/÷ its own category\'s spread, shrunk toward the global ×/÷ ' + Math.pow(10, c.sigma).toFixed(2) + ' with the same k=' + DATA.model.shrink_k + ' as the offsets. ' +
     'The board is ranked by <b>expected launch value</b>: the fitted value if the token launches, times ' +
     'its launch odds. Age is not in the price — it predicts whether a token launches, not how big it is: ' +
     'the age coefficient fitted on old listings alone swings to +1.01 (against −0.02 on the full fit), and ' +
@@ -108,7 +140,7 @@
     'all three walk-forward splits. Age lives in the launch odds instead.</p>' +
     '<p><b>Where the curve is trustworthy.</b> Residual spread by category (offset, then band): ' +
     esc(catFitRows) + '. RWA and basis trading are priced tight; bridges are the loosest, because a ' +
-    'bridge token can be worth almost nothing against a huge TVL. The band on each row stays the global one.</p>' +
+    'bridge token can be worth almost nothing against a huge TVL. Each row\'s band uses its own category\'s spread, shrunk toward the global one — RWA rows read ×/÷ ' + shrunkBand('RWA') + ', bridges ×/÷ ' + shrunkBand('Canonical Bridge') + '.</p>' +
     '<p><b>What did not make it.</b> Chain count was dropped in v3: it never won leave-one-out ' +
     '(v2 with chains: ×6.48; this model without them: ×' + Math.pow(10, v.loo_rmsle).toFixed(2) +
     ') — the test, not the author, decides what stays in the price. The TVL-only curve still wins ' +
@@ -122,15 +154,12 @@
     'least $1M, leave-one-out is ×' + Math.pow(10, v.loo_live.rmsle).toFixed(2) + ' (flat ×' +
     Math.pow(10, v.loo_live.flat_rmsle).toFixed(2) + ', TVL-only ×' + Math.pow(10, v.loo_live.base_rmsle).toFixed(2) +
     ') — the other ' + (v.loo_n - v.loo_live.n) + ' comps are tokens worth almost nothing, priced up to 660× ' +
-    'above their market. The model prices live tokens far better than dead ones, and it cannot price a dead token.</p>' +
-    '<p><b>Odds.</b> Launch odds are a fitted curve, not five buckets: P(token) = 1 / (1 + exp(−(' +
-    DATA.odds_curve.intercept + ' + ' + DATA.odds_curve.slope_log_age + '·log10(age in days + 30)' +
-    ' + ' + DATA.odds_curve.coef_unknown + ' if the listing date is unknown))) — ' +
-    'logistic regression on all ' + DATA.odds_curve.n_protocols + ' protocols in this snapshot. ' +
-    'The unknown-date term is new in v4: protocols with no listing date are mostly old ones, and 79% of ' +
-    'them already have a token — reading them as one-year-olds understated their odds by 29 points. The ' +
-    'observed record it is checked against, share with a token by age: ' + esc(oddsRows) +
-    '. Odds are shown as a column, and they multiply the ranked value: each row\u2019s implied value IS its ' +
+    'above their market. The model prices live tokens far better than dead ones, and it cannot price a dead token. Listing-vintage cohorts were tried in v6 and lost leave-one-out (×6.70 against ×6.29) — the year a protocol first appeared on DefiLlama carries no pricing signal once TVL and growth are in.</p>' +
+    '<p><b>Odds.</b> Launch odds are the peers\' own record, not a fitted curve: each protocol takes the observed share with a token of its age bucket — ' + esc(oddsRows) +
+    '. ' + (poolNote ? esc(poolNote) + '. ' : '') +
+    'Age-unknown protocols keep their own observed rate (' + Math.round(unknownBucket.rate * 100) + '%, ' + unknownBucket.with_token + '/' + unknownBucket.n + ') — they are mostly old ones, and reading them as one-year-olds understated their odds by 29 points. ' +
+    'Five-fold cross-validated log-loss ' + DATA.odds_cv_logloss + ', against 0.626 for the logistic curve v5 used — the buckets beat the curve held-out, and the table above IS the odds: any row\'s odds can be replayed from it. ' +
+    'Odds are shown as a column, and they multiply the ranked value: each row\u2019s implied value IS its ' +
     'expected launch value (fitted value × odds). They also multiply the farm economics — an expected value, not a promise.</p>' +
     '<p><b>Farm economics.</b> Expected airdrop = fitted value if it launches × 7.5% × $1,000 / (25% of TVL) × launch odds; ' +
     'cost = gas ($12 Ethereum, $3 Bitcoin, $2 other, per transaction: deposit + weekly actions + claim) + ' +
@@ -375,7 +404,7 @@
       '<span class="op">=</span> <b>' + fmtUsd(r.full_value_usd) + '</b> <span class="op">fitted value if it launches</span><br>' +
       '<span class="op">×</span> ' + (r.odds * 100).toFixed(1) + '% <span class="op">launch odds</span> ' +
       '<span class="op">=</span> <b>' + fmtUsd(r.implied_value_usd) + '</b> <span class="op">expected launch value (the ranked value)</span>' +
-      '<span class="op"> · band ' + fmtUsd(r.band_lo_usd) + '–' + fmtUsd(r.band_hi_usd) + ' (×/÷ ' + Math.pow(10, DATA.curve.sigma).toFixed(2) + ')</span>' +
+      '<span class="op"> · band ' + fmtUsd(r.band_lo_usd) + '–' + fmtUsd(r.band_hi_usd) + ' (×/÷ ' + Math.pow(10, r.band_sigma).toFixed(2) + ', its category\'s shrunk spread)</span>' +
       '</div>' +
       '<p class="peerline">Curve multiple <b>' + fmtMult(r.curve_multiple) + '</b> · peer multiple <b>' + fmtMult(r.peer_multiple) + '</b> (' + esc(peerSrc) + '). The peer multiple is evidence, not the price.</p>' +
       '<h3>Nearest traded comps — check the price against real neighbours</h3>' +

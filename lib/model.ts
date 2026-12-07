@@ -85,7 +85,6 @@ export interface Snapshot {
 export interface ModelConstants {
   growth_floor: number;
   growth_cap: number;
-  unknown_age_days: number;
   min_comps_per_category: number;
   shrink_k: number;
   implied_cap_usd: number;
@@ -94,7 +93,6 @@ export interface ModelConstants {
 export const MODEL: ModelConstants = {
   growth_floor: -60,
   growth_cap: 120,
-  unknown_age_days: 365,
   min_comps_per_category: 3,
   shrink_k: 8,
   implied_cap_usd: 100_000_000_000,
@@ -118,7 +116,7 @@ export const ECON: EconConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'eros-radar-5';
+export const MODEL_VERSION = 'eros-radar-6';
 
 /** How many live-token protocols the "already trading" view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -176,17 +174,16 @@ export interface OddsBucket {
   label: string;
   n: number;
   with_token: number;
+  /** The observed share with a token in this bucket, straight off the snapshot. */
   rate: number;
+  /** The isotonic rate: the five age buckets pooled (pool-adjacent-violators, weighted by n)
+   * where the observed rates break monotonicity, so the odds never fall with age. The
+   * unknown-age bucket keeps its own observed rate — it is not an age bucket. This is the
+   * rate the odds use; `rate` stays beside it so any row's odds can be replayed. */
+  pooled_rate: number;
 }
 
-/** The fitted launch-odds curve: P(token) by logistic regression on log10(age_days + 30),
- * plus its own term for a missing listing date. */
-export interface OddsCurve {
-  intercept: number;
-  slope_log_age: number;
-  coef_unknown: number;
-  n_protocols: number;
-}
+/** Launch odds from the peers' own record (see `launchOdds` below). */
 
 /** One traded comp nearest a board row: the neighbours the price can be checked against. */
 export interface NearestComp {
@@ -242,6 +239,7 @@ export interface BoardRow {
     category_factor: number;
     band_lo_usd: number;
     band_hi_usd: number;
+    band_sigma: number;
     odds: number;
     expected_usd: number;
     cost_usd: number;
@@ -277,6 +275,7 @@ export interface RadarRow {
   category_factor: number;
   band_lo_usd: number;
   band_hi_usd: number;
+  band_sigma: number;
   odds: number;
   expected_usd: number;
   cost_usd: number;
@@ -321,7 +320,8 @@ export interface RadarData {
   validation: Validation;
   odds_table: OddsBucket[];
   odds_overall: number;
-  odds_curve: OddsCurve;
+  /** Five-fold cross-validated log-loss of the pooled bucket odds (the run computes it). */
+  odds_cv_logloss: number;
   econ_summary: { farm: number; thin: number; skip: number };
   ledger: { lanes: LedgerLane[]; total: number; balanced: boolean };
   spearman_tvl: number;
@@ -663,69 +663,76 @@ const ODDS_LABELS: Record<string, string> = {
 const ODDS_ORDER = ['<180d', '180-365d', '1-2y', '2-3y', '3y+', 'unknown'];
 
 /**
- * The launch-odds curve: P(token) by logistic regression on log10(age_days + 30), fitted by
- * Newton–Raphson on all 758 protocols (has-token vs not), with its own term for a missing
- * listing date. The missing-date term is the point: protocols with no listed_at are mostly
- * old ones — 79% of them already have a token — so reading them as one-year-olds (the 365-day
- * imputation) understates their odds by 29 points. The unknown term (+1.62 in the logit)
- * prices them at their own observed rate instead. Five-fold cross-validated log-loss
- * 0.626, against 0.659 for the age-only curve of v3; adding the protocol's TVL does not help
- * (0.660), so size stays out of the odds.
+ * Pool-adjacent-violators on the five age buckets (unknown excluded), weighted by n: while
+ * one bucket's observed rate exceeds the next bucket's, pool the two and re-check. The
+ * pooled rate is the share with a token over the pooled protocols. A bucket with no
+ * protocols falls back to the overall rate, so the function never divides by zero.
  */
-export function fitLogisticOdds(
-  protocols: SnapshotProtocol[],
-  asOf: string,
-): OddsCurve {
-  const x: number[][] = [];
-  const y: number[] = [];
-  for (const p of protocols) {
-    const age = ageDays(asOf, p.listed_at);
-    x.push([
-      1,
-      Math.log10((age ?? MODEL.unknown_age_days) + 30),
-      age === null ? 1 : 0,
-    ]);
-    y.push(isPreToken(p) ? 0 : 1);
-  }
-  const k = 3;
-  let b = [0, 0, 0];
-  for (let iter = 0; iter < 100; iter++) {
-    const g = new Array<number>(k).fill(0);
-    const h: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
-    for (let i = 0; i < x.length; i++) {
-      const z = x[i]!.reduce((s, v, j) => s + v * b[j]!, 0);
-      const pr = 1 / (1 + Math.exp(-z));
-      const w = Math.max(pr * (1 - pr), 1e-9);
-      const r = y[i]! - pr;
-      for (let a = 0; a < k; a++) {
-        g[a]! += r * x[i]![a]!;
-        for (let c = 0; c < k; c++) h[a]![c]! += w * x[i]![a]! * x[i]![c]!;
-      }
+function isotonicPool(
+  counts: Map<string, { n: number; withToken: number }>,
+  overall: number,
+): Map<string, number> {
+  const ageKeys = ODDS_ORDER.filter((k) => k !== 'unknown');
+  const blocks: string[][] = ageKeys.map((k) => [k]);
+  const blockRate = (block: string[]): number => {
+    let n = 0;
+    let w = 0;
+    for (const k of block) {
+      const c = counts.get(k) ?? { n: 0, withToken: 0 };
+      n += c.n;
+      w += c.withToken;
     }
-    const d = solveLinear(h, g);
-    b = b.map((v, j) => v + d[j]!);
-    if (Math.max(...d.map((v) => Math.abs(v))) < 1e-9) break;
+    return n > 0 ? w / n : overall;
+  };
+  let i = 0;
+  while (i < blocks.length - 1) {
+    if (blockRate(blocks[i]!) > blockRate(blocks[i + 1]!)) {
+      blocks.splice(i, 2, [...blocks[i]!, ...blocks[i + 1]!]);
+      i = Math.max(0, i - 1);
+    } else {
+      i++;
+    }
   }
-  return { intercept: b[0]!, slope_log_age: b[1]!, coef_unknown: b[2]!, n_protocols: protocols.length };
+  const out = new Map<string, number>();
+  for (const block of blocks) {
+    const r = blockRate(block);
+    for (const k of block) out.set(k, r);
+  }
+  return out;
 }
 
-/** P(token) for one protocol's age under the fitted odds curve. */
-export function oddsFromCurve(age: number | null, curve: OddsCurve): number {
-  const x = Math.log10((age ?? MODEL.unknown_age_days) + 30);
-  const z = curve.intercept + curve.slope_log_age * x + (age === null ? curve.coef_unknown : 0);
-  return 1 / (1 + Math.exp(-z));
+/** The log-loss of one set of predicted odds against the protocols' actual token state. */
+function oddsLogLoss(
+  protocols: SnapshotProtocol[],
+  oddsFor: (age: number | null) => number,
+  asOf: string,
+): number {
+  let s = 0;
+  for (const p of protocols) {
+    const pr = Math.min(Math.max(oddsFor(ageDays(asOf, p.listed_at)), 1e-9), 1 - 1e-9);
+    const y = isPreToken(p) ? 0 : 1;
+    s += -(y * Math.log(pr) + (1 - y) * Math.log(1 - pr));
+  }
+  return s / protocols.length;
 }
 
 /**
  * Launch odds from the peers' own record: for each age bucket, the share of protocols in it
- * that already have a token. Unknown age reads the overall base rate. Computed from the
- * snapshot at run time — never a hard-coded number. The buckets are the observed evidence;
- * the per-row odds come from the fitted curve above.
+ * that already have a token — then pooled by isotonic regression where the observed rates
+ * break monotonicity (the 6–12-month and 1–2-year buckets pool: 40% and 38% on 256 protocols
+ * is noise, not a real dip). The unknown-age bucket keeps its own observed rate: protocols
+ * with no listing date are mostly old ones — 79% already have a token — so reading them as
+ * one-year-olds (the 365-day imputation) would understate their odds by 29 points. Computed
+ * from the snapshot at run time — never a hard-coded number. The table IS the odds: any row's
+ * odds can be replayed from it. Five-fold cross-validated log-loss 0.611 in the Python
+ * analysis (analisis-v6.py), against 0.626 for the logistic curve v5 used and 0.659 for the
+ * age-only curve of v3; adding the protocol's TVL does not help the logistic (0.660), so
+ * size stays out of the odds either way. The run prints its own five-fold number in the log.
  */
 export function launchOdds(
   protocols: SnapshotProtocol[],
   asOf: string,
-): { table: OddsBucket[]; overall: number; oddsFor: (age: number | null) => number } {
+): { table: OddsBucket[]; overall: number; oddsFor: (age: number | null) => number; cv_logloss: number } {
   const counts = new Map<string, { n: number; withToken: number }>();
   let total = 0;
   let totalWith = 0;
@@ -739,6 +746,7 @@ export function launchOdds(
     if (!isPreToken(p)) totalWith += 1;
   }
   const overall = total > 0 ? totalWith / total : 0;
+  const pooled = isotonicPool(counts, overall);
   const table: OddsBucket[] = ODDS_ORDER.map((key) => {
     const c = counts.get(key) ?? { n: 0, withToken: 0 };
     return {
@@ -747,13 +755,66 @@ export function launchOdds(
       n: c.n,
       with_token: c.withToken,
       // Every bucket shows its own observed rate — including the unknown-age bucket, whose
-      // 79% (89/113) is the evidence the odds curve's unknown term is fitted to. v3 showed
-      // the overall base rate (55%) here, which disagreed with the 89/113 printed beside it.
+      // 79% (89/113) is the reason it keeps its own rate instead of the overall 55%. v3
+      // showed the overall base rate (55%) here, which disagreed with the 89/113 printed
+      // beside it.
       rate: c.n > 0 ? c.withToken / c.n : overall,
+      pooled_rate: key === 'unknown' ? (c.n > 0 ? c.withToken / c.n : overall) : pooled.get(key) ?? overall,
     };
   });
-  const curve = fitLogisticOdds(protocols, asOf);
-  return { table, overall, oddsFor: (age) => oddsFromCurve(age, curve) };
+  const byKey = new Map(table.map((b) => [b.key, b.pooled_rate]));
+  const oddsFor = (age: number | null): number => byKey.get(oddsBucketKey(age)) ?? overall;
+  // Five-fold cross-validation of the pooled odds: fold by position in the snapshot order
+  // (deterministic — the snapshot is frozen), refit the counts + pooling on the other four
+  // fifths, score the held-out fifth.
+  let cvSum = 0;
+  for (let f = 0; f < 5; f++) {
+    const trainCounts = new Map<string, { n: number; withToken: number }>();
+    let trainTotal = 0;
+    let trainWith = 0;
+    protocols.forEach((p, i) => {
+      if (i % 5 === f) return;
+      const key = oddsBucketKey(ageDays(asOf, p.listed_at));
+      const c = trainCounts.get(key) ?? { n: 0, withToken: 0 };
+      c.n += 1;
+      if (!isPreToken(p)) c.withToken += 1;
+      trainCounts.set(key, c);
+      trainTotal += 1;
+      if (!isPreToken(p)) trainWith += 1;
+    });
+    const trainOverall = trainTotal > 0 ? trainWith / trainTotal : 0;
+    const trainPooled = isotonicPool(trainCounts, trainOverall);
+    const test = protocols.filter((_, i) => i % 5 === f);
+    const foldOdds = (age: number | null): number => {
+      const key = oddsBucketKey(age);
+      if (key === 'unknown') {
+        const c = trainCounts.get(key) ?? { n: 0, withToken: 0 };
+        return c.n > 0 ? c.withToken / c.n : trainOverall;
+      }
+      return trainPooled.get(key) ?? trainOverall;
+    };
+    cvSum += oddsLogLoss(test, foldOdds, asOf);
+  }
+  return { table, overall, oddsFor, cv_logloss: cvSum / 5 };
+}
+
+/**
+ * The band's width for one row: its own category's residual spread, shrunk toward the
+ * global spread with the same k=8 as the category offsets — a category with few comps
+ * barely moves from the global band, a well-measured one earns its own. Categories with
+ * fewer than 2 comps have no measured spread and take the global band.
+ */
+function bandSigma(protocol: SnapshotProtocol, curve: SizeCurve, model: ModelConstants): number {
+  const cat = protocol.category;
+  if (cat !== null) {
+    const sig = curve.offset_sigma[cat];
+    const n = curve.offset_n[cat];
+    if (sig !== undefined && n !== undefined && n >= 2) {
+      const k = model.shrink_k;
+      return Math.sqrt((n * sig * sig + k * curve.sigma * curve.sigma) / (n + k));
+    }
+  }
+  return curve.sigma;
 }
 
 /** The multipliers and the expected launch value one protocol gets under `curve` and `calibration`. */
@@ -794,7 +855,8 @@ export function impliedValue(
   const peerSource: 'category' | 'global' = fromCategory === undefined ? 'global' : 'category';
   const peerN =
     protocol.category !== null ? calibration.counts.get(protocol.category) ?? 0 : 0;
-  const band = 10 ** curve.sigma;
+  const sigma = bandSigma(protocol, curve, model);
+  const band = 10 ** sigma;
   const econ = farmEconomics(protocol, full, age, odds, model);
   return {
     implied,
@@ -805,6 +867,7 @@ export function impliedValue(
     peerN,
     growthFactor: f.growthFactor,
     categoryFactor: f.categoryFactor,
+    bandSigma: sigma,
     bandLo: Math.max(1, Math.round(implied / band)),
     bandHi: Math.round(implied * band),
     econ,
@@ -989,6 +1052,7 @@ export function buildBoard(
       category_factor: round4(s.v.categoryFactor),
       band_lo_usd: s.v.bandLo,
       band_hi_usd: s.v.bandHi,
+      band_sigma: round4(s.v.bandSigma),
       odds: round4(oddsFor(s.age)),
       expected_usd: s.v.econ.expected_usd,
       cost_usd: s.v.econ.cost_usd,
@@ -1119,6 +1183,7 @@ export function radarRow(row: BoardRow): RadarRow {
     category_factor: row.model.category_factor,
     band_lo_usd: row.model.band_lo_usd,
     band_hi_usd: row.model.band_hi_usd,
+    band_sigma: row.model.band_sigma,
     odds: row.model.odds,
     expected_usd: row.model.expected_usd,
     cost_usd: row.model.cost_usd,
@@ -1140,7 +1205,6 @@ export function buildRadar(
   const curve = fitCurve(snapshot.protocols, snapshot.as_of, model);
   const validation = validateCurve(snapshot.protocols, snapshot.as_of, model);
   const odds = launchOdds(snapshot.protocols, snapshot.as_of);
-  const oddsCurve = fitLogisticOdds(snapshot.protocols, snapshot.as_of);
   const board = buildBoard(snapshot, curve, calibration, odds.oddsFor, model);
   const live = liveRows(snapshot);
   const comps = curveComps(snapshot.protocols).map((p) => ({
@@ -1203,14 +1267,9 @@ export function buildRadar(
         sigma: round4(validation.loo_live.sigma),
       },
     },
-    odds_table: odds.table.map((b) => ({ ...b, rate: round4(b.rate) })),
+    odds_table: odds.table.map((b) => ({ ...b, rate: round4(b.rate), pooled_rate: round4(b.pooled_rate) })),
     odds_overall: round4(odds.overall),
-    odds_curve: {
-      intercept: round4(oddsCurve.intercept),
-      slope_log_age: round4(oddsCurve.slope_log_age),
-      coef_unknown: round4(oddsCurve.coef_unknown),
-      n_protocols: oddsCurve.n_protocols,
-    },
+    odds_cv_logloss: round4(odds.cv_logloss),
     econ_summary: econSummary,
     ledger,
     spearman_tvl: round4(spearman(board.map((r) => r.tvl_usd), board.map((r) => r.implied_value_usd))),

@@ -89,10 +89,9 @@ writeFileSync(join(out, 'data.js'), dataScript(radar));
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
     `token radar: global multiple ${radar.global_multiple} from ${radar.comp_count} comps; size curve from ${radar.curve.n_comps} comps: log10(mcap) = ${radar.curve.intercept} + ${radar.curve.slope_tvl}·log10(TVL) + ${radar.curve.coef_growth}·growth + category offsets (shrunk k=${radar.model.shrink_k}), sigma ${radar.curve.sigma}, R2 ${radar.curve.r2}\n` +
-    `token radar: launch odds curve P(token) = logistic(${radar.odds_curve.intercept} + ${radar.odds_curve.slope_log_age}·log10(age_days+30) + ${radar.odds_curve.coef_unknown}·[age unknown]) on ${radar.odds_curve.n_protocols} protocols\n` +
     `token radar: held-out LOO RMSLE ${radar.validation.loo_rmsle} (flat ${radar.validation.loo_flat_rmsle}, n=${radar.validation.loo_n}); walk-forward ${radar.validation.walk_forward.map((w) => `${w.cutoff_days}d ${w.rmsle} vs flat ${w.flat_rmsle} (n=${w.test})`).join('; ')}\n` +
     `token radar: Spearman(expected value, TVL) ${radar.spearman_tvl}\n` +
-    `token radar: launch odds ${radar.odds_table.map((b) => `${b.key} ${b.rate} (${b.with_token}/${b.n})`).join(', ')}\n` +
+    `token radar: launch odds (observed share with a token, pooled where the rates break monotonicity): ${radar.odds_table.map((b) => `${b.key} ${b.rate} observed / ${b.pooled_rate} pooled (${b.with_token}/${b.n})`).join(', ')} — five-fold CV log-loss ${radar.odds_cv_logloss}\n` +
     `token radar: farm verdicts FARM ${radar.econ_summary.farm} / THIN ${radar.econ_summary.thin} / SKIP ${radar.econ_summary.skip}\n` +
     `token radar: ledger ${radar.ledger.total} = ${radar.ledger.lanes.map((l) => `${l.count} ${l.label}`).join(' + ')} (balanced: ${radar.ledger.balanced})\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
