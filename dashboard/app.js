@@ -129,7 +129,7 @@
   var unknownBucket = DATA.odds_table.filter(function (b) { return b.key === 'unknown'; })[0];
   $('method-full').innerHTML =
     '<p><b>Formula.</b> log10(market cap) = ' + c.intercept + ' + ' + c.slope_tvl + '·log10(TVL) + ' +
-    c.coef_growth + '·growth + category offset ' +
+    'category offset ' +
     '(shrunk, k=' + DATA.model.shrink_k + '). Fitted by least squares on ' + c.n_comps +
     ' traded comps (no CEX, mcap/TVL ≤ 10). R² ' + c.r2 + ', residual σ ' + c.sigma +
     ' — so each row carries a band of expected value ×/÷ its own category\'s spread, shrunk toward the global ×/÷ ' + Math.pow(10, c.sigma).toFixed(2) + ' with the same k=' + DATA.model.shrink_k + ' as the offsets. ' +
@@ -143,18 +143,19 @@
     'bridge token can be worth almost nothing against a huge TVL. Each row\'s band uses its own category\'s spread, shrunk toward the global one — RWA rows read ×/÷ ' + shrunkBand('RWA') + ', bridges ×/÷ ' + shrunkBand('Canonical Bridge') + '.</p>' +
     '<p><b>What did not make it.</b> Chain count was dropped in v3: it never won leave-one-out ' +
     '(v2 with chains: ×6.48; this model without them: ×' + Math.pow(10, v.loo_rmsle).toFixed(2) +
-    ') — the test, not the author, decides what stays in the price. The TVL-only curve still wins ' +
+    ') — the test, not the author, decides what stays in the price. Growth was dropped in v7: its coefficient 0.38 ± 1.08 (t=0.35, p=0.73) is indistinguishable from zero, and dropping it improves leave-one-out (×6.29 to ×' + Math.pow(10, v.loo_rmsle).toFixed(2) +
+    ') without losing any walk-forward split — the 7-day change stays on the board as a column, visible, but not in the price. The TVL-only curve still wins ' +
     'leave-one-out (RMSLE ×' + Math.pow(10, v.loo_base_rmsle).toFixed(2) + ') — but it ranks ' +
     'almost purely by TVL (Spearman 1.00), so the full model trades a little held-out error for a ' +
-    'ranking that actually uses growth and category (Spearman ' + DATA.spearman_tvl +
+    'ranking that actually uses category (Spearman ' + DATA.spearman_tvl +
     '). Both beat the flat baseline (×' + Math.pow(10, v.loo_flat_rmsle).toFixed(2) + '). Walk-forward wins ' +
     'all three splits (365/730/1095 days) — the 730-day split was lost in v4, when age was still in the price; ' +
-    'dropping it fixed the split. The worst young listing still sits 88× the curve\u2019s prediction, and no size curve prices that in. ' +
+    'dropping it fixed the split. The worst young listing still sits ×' + Math.round(v.worst_young.ratio) + ' the curve\u2019s prediction, and no size curve prices that in. ' +
     'The full error is dominated by dead tokens: on the ' + v.loo_live.n + ' comps whose token is worth at ' +
     'least $1M, leave-one-out is ×' + Math.pow(10, v.loo_live.rmsle).toFixed(2) + ' (flat ×' +
     Math.pow(10, v.loo_live.flat_rmsle).toFixed(2) + ', TVL-only ×' + Math.pow(10, v.loo_live.base_rmsle).toFixed(2) +
-    ') — the other ' + (v.loo_n - v.loo_live.n) + ' comps are tokens worth almost nothing, priced up to 660× ' +
-    'above their market. The model prices live tokens far better than dead ones, and it cannot price a dead token. Listing-vintage cohorts were tried in v6 and lost leave-one-out (×6.70 against ×6.29) — the year a protocol first appeared on DefiLlama carries no pricing signal once TVL and growth are in.</p>' +
+    ') — the other ' + (v.loo_n - v.loo_live.n) + ' comps are tokens worth almost nothing, priced up to ×' + Math.round(v.worst_dead.ratio) + ' ' +
+    'above their market. The model prices live tokens far better than dead ones, and it cannot price a dead token. Listing-vintage cohorts were tried in v6 and v7 and lost leave-one-out (×6.60 against ×' + Math.pow(10, v.loo_rmsle).toFixed(2) + ') — the year a protocol first appeared on DefiLlama carries no pricing signal once TVL is in.</p>' +
     '<p><b>Odds.</b> Launch odds are the peers\' own record, not a fitted curve: each protocol takes the observed share with a token of its age bucket — ' + esc(oddsRows) +
     '. ' + (poolNote ? esc(poolNote) + '. ' : '') +
     'Age-unknown protocols keep their own observed rate (' + Math.round(unknownBucket.rate * 100) + '%, ' + unknownBucket.with_token + '/' + unknownBucket.n + ') — they are mostly old ones, and reading them as one-year-olds understated their odds by 29 points. ' +
@@ -354,7 +355,7 @@
       s += '<line x1="' + X(x0) + '" y1="' + Y(ty) + '" x2="' + X(x1) + '" y2="' + Y(ty) + '" class="grid"/>' +
         '<text x="' + (L - 6) + '" y="' + (Y(ty) + 4) + '" class="ax" text-anchor="end">' + axisMoney(ty) + '</text>';
     }
-    // fitted line at zero growth, neutral age, no category offset
+    // fitted line, no category offset
     var c = DATA.curve;
     s += '<line x1="' + X(x0) + '" y1="' + Y(c.intercept + c.slope_tvl * x0) + '" x2="' + X(x1) + '" y2="' + Y(c.intercept + c.slope_tvl * x1) + '" class="fit"/>';
     comps.forEach(function (cp) {
@@ -393,13 +394,13 @@
       '<div><dt>Expected value</dt><dd>' + fmtUsd(r.implied_value_usd) + '</dd></div>' +
       '<div><dt>TVL</dt><dd>' + fmtUsd(r.tvl_usd) + '</dd></div>' +
       '<div><dt>7-day change</dt><dd>' + fmtPct(r.change_7d) + '</dd></div>' +
-      '<div><dt>Age</dt><dd>' + fmtAge(r.age_days) + '<small>' + (r.listed_at ? 'tracked since ' + esc(r.listed_at) : 'listing date unknown — odds use the unknown-age term') + '</small></dd></div>' +
+      '<div><dt>Age</dt><dd>' + fmtAge(r.age_days) + '<small>' + (r.listed_at ? 'tracked since ' + esc(r.listed_at) : 'listing date unknown — odds use the unknown-age bucket\u2019s own rate') + '</small></dd></div>' +
       '<div><dt>Launch odds</dt><dd>' + Math.round(r.odds * 100) + '%<small>' + (bucket ? esc(bucket.with_token + ' of ' + bucket.n + ' protocols ' + bucket.label + ' already have a token') : '') + '</small></dd></div>' +
       '<div><dt>Farm verdict</dt><dd>' + verdictBadge(r) + '<small>expected ' + fmtUsd(r.expected_usd) + ' − cost ' + fmtUsd(r.cost_usd) + '</small></dd></div>' +
       '</div>' +
       '<h3>Why this number — the formula, step by step</h3>' +
       '<div class="formula">' +
-      fmtUsd(base) + ' <span class="op">TVL-only curve ×</span> ' + r.growth_factor.toFixed(2) + '× <span class="op">growth ×</span> ' +
+      fmtUsd(base) + ' <span class="op">TVL-only curve ×</span> ' +
       r.category_factor.toFixed(2) + '× <span class="op">category offset</span><br>' +
       '<span class="op">=</span> <b>' + fmtUsd(r.full_value_usd) + '</b> <span class="op">fitted value if it launches</span><br>' +
       '<span class="op">×</span> ' + (r.odds * 100).toFixed(1) + '% <span class="op">launch odds</span> ' +

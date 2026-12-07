@@ -8,22 +8,26 @@
 // Expected launch value, per protocol, from the snapshot alone — a size curve fitted on the
 // token-bearing comps, not a fixed multiple, times the launch odds:
 //
-//   log10(mcap) = a + b·log10(TVL) + c·growth + offset(category)
+//   log10(mcap) = a + b·log10(TVL) + offset(category)
 //
 // fitted by ordinary least squares on the 113 comps that survive the guards (no CEX, mcap/TVL
 // at most 10, positive market cap). The category offset is the category's mean residual, shrunk
 // toward zero by n/(n+8). The fitted value decomposes into multiplicative factors, so the detail
 // view can show each one:
 //
-//   fitted = 10^a · TVL^b · 10^(c·growth) · 10^offset
+//   fitted = 10^a · TVL^b · 10^offset
 //
-//   (a=3.01, b=0.51, c=0.38 on this snapshot — printed by the dashboard,
+//   (a=2.97, b=0.51 on this snapshot — printed by the dashboard,
 //   never hard-coded here.) Age was dropped in v5: it predicts WHETHER a token
 //   launches, not how big it is. The evidence: the age coefficient fitted on old
 //   listings alone swings to +1.01 (against -0.02 on the full fit), and keeping it
 //   in the price loses the 730-day walk-forward (x9.26 vs flat x7.09). Without it
-//   the curve wins all three walk-forward splits and LOO improves to x6.29. Age
-//   lives in the launch odds instead, where it belongs. Chains were dropped in v3:
+//   the curve wins all three walk-forward splits and LOO improves to x6.20. Age
+//   lives in the launch odds instead, where it belongs. Growth was dropped in v7:
+//   its coefficient 0.38 ± 1.08 (t=0.35, p=0.73) is indistinguishable from zero, and
+//   dropping it improves leave-one-out (x6.29 to x6.20) without losing any walk-forward
+//   split — the 7-day change stays on the board as a column, visible, but not in the
+//   price. Chains were dropped in v3:
 //   on leave-one-out they never won
 //   (the full v2 model scored ×6.48 against ×6.39 without them), so they are not in the
 //   price — one entry's own review of its model, printed on the page. The peer multiple
@@ -34,12 +38,13 @@
 //   fitted value is the value if the token launches. A protocol that probably never
 //   launches should not top the board.
 //
-// Launch odds are a smooth curve, not five buckets: P(token) is fitted by logistic regression
-// on log10(age_days + 30) over all 758 protocols, with its own term for a missing listing date
-// (v4: protocols with no date are mostly old ones — their token rate is 79%, not the 50% the
-// 365-day imputation gave them — so unknown age gets its own coefficient, +1.62 in the logit,
-// instead of being read as a one-year-old). The bucket table stays on the page as the observed
-// record the curve is checked against. Farm economics are expected value, so the
+// Launch odds are the peers' own record, not a fitted curve: each protocol takes the
+// observed share with a token of its age bucket, pooled by isotonic regression where
+// neighbouring buckets are statistically the same rate (v6: the 6–12-month and 1–2-year
+// buckets pool at 38.7%). The unknown-age bucket keeps its own observed rate (v4:
+// protocols with no date are mostly old ones — their token rate is 79%, not the 50% the
+// 365-day imputation gave them). The bucket table on the page IS the odds: any row's odds
+// can be replayed from it. Farm economics are expected value, so the
 // launch odds multiply the airdrop: expected = fitted × share × ticket / (pool share of TVL)
 // × odds, where fitted is the value if the token launches. A row is FARM only when that expected value clears its costs by $25.
 //
@@ -83,16 +88,12 @@ export interface Snapshot {
 
 /** The model's constants, as the dashboard states them. */
 export interface ModelConstants {
-  growth_floor: number;
-  growth_cap: number;
   min_comps_per_category: number;
   shrink_k: number;
   implied_cap_usd: number;
 }
 
 export const MODEL: ModelConstants = {
-  growth_floor: -60,
-  growth_cap: 120,
   min_comps_per_category: 3,
   shrink_k: 8,
   implied_cap_usd: 100_000_000_000,
@@ -116,7 +117,7 @@ export const ECON: EconConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'eros-radar-6';
+export const MODEL_VERSION = 'eros-radar-7';
 
 /** How many live-token protocols the "already trading" view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -132,7 +133,6 @@ export interface FarmStep {
 export interface SizeCurve {
   intercept: number;
   slope_tvl: number;
-  coef_growth: number;
   sigma: number;
   r2: number;
   n_comps: number;
@@ -166,6 +166,13 @@ export interface Validation {
     base_rmsle: number;
     sigma: number;
   };
+  /** The young listing (<365 days) whose market cap sits furthest ABOVE the curve's
+   * prediction, and by how much — computed from the fitted curve at run time, so the
+   * number the page prints can never go stale the way a typed one did (v7). */
+  worst_young: { slug: string; ratio: number; age_days: number };
+  /** The dead-token comp (market cap under $1M) the curve prices furthest ABOVE its
+   * market, and by how much — also computed at run time. */
+  worst_dead: { slug: string; ratio: number };
 }
 
 /** One launch-odds bucket: the share of protocols of that age that already have a token. */
@@ -234,7 +241,6 @@ export interface BoardRow {
     peer_multiple: number;
     peer_source: 'category' | 'global';
     peer_n: number;
-    growth_factor: number;
     full_value_usd: number;
     category_factor: number;
     band_lo_usd: number;
@@ -270,7 +276,6 @@ export interface RadarRow {
   peer_multiple: number;
   peer_source: 'category' | 'global';
   peer_n: number;
-  growth_factor: number;
   full_value_usd: number;
   category_factor: number;
   band_lo_usd: number;
@@ -365,19 +370,11 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
   return Math.max(0, Math.floor((a - b) / DAY_MS));
 }
 
-/** The 7-day change, clamped to the model's window; null reads as no change. */
-function growthClamped(p: SnapshotProtocol, model: ModelConstants): number {
-  const raw = finite(p.change_7d, 0);
-  return Math.min(model.growth_cap, Math.max(model.growth_floor, raw));
-}
-
-/** The design row of one protocol for the size-curve fit. v5: age is not in the price. */
+/** The design row of one protocol for the size-curve fit. v5: age is not in the price;
+ * v7: growth is not in the price either — its coefficient was indistinguishable from zero
+ * (t=0.35, p=0.73), so the 7-day change is shown on the board as a column, not fitted. */
 function designRow(p: SnapshotProtocol, asOf: string, model: ModelConstants): number[] {
-  return [
-    1,
-    Math.log10(p.tvl_usd),
-    growthClamped(p, model) / 100,
-  ];
+  return [1, Math.log10(p.tvl_usd)];
 }
 
 /** Solve A·x = b by Gauss-Jordan with partial pivoting; A is small and well conditioned here. */
@@ -428,7 +425,7 @@ export function curveComps(protocols: SnapshotProtocol[]): SnapshotProtocol[] {
 }
 
 /**
- * The fitted size curve: OLS log10(mcap) on [1, log10(TVL), growth],
+ * The fitted size curve: OLS log10(mcap) on [1, log10(TVL)],
  * plus a shrunk category offset (the category's mean residual, n/(n+k) toward zero). The
  * residual spread sigma is the band's width; r2 is the fit's, on the same comps.
  */
@@ -480,7 +477,6 @@ export function fitCurve(
   return {
     intercept: beta[0]!,
     slope_tvl: beta[1]!,
-    coef_growth: beta[2]!,
     sigma,
     r2: 1 - ssRes / ssTot,
     n_comps: comps.length,
@@ -496,15 +492,14 @@ function curveLogValue(
   asOf: string,
   curve: SizeCurve,
   model: ModelConstants,
-): { logValue: number; growthFactor: number; categoryFactor: number } {
+): { logValue: number; categoryFactor: number } {
   const row = designRow(p, asOf, model);
-  const beta = [curve.intercept, curve.slope_tvl, curve.coef_growth];
+  const beta = [curve.intercept, curve.slope_tvl];
   const logValue =
     row.reduce((s, v, j) => s + v * beta[j]!, 0) +
     (p.category !== null ? curve.offsets[p.category] ?? 0 : 0);
   return {
     logValue,
-    growthFactor: 10 ** (curve.coef_growth * row[2]!),
     categoryFactor: 10 ** (p.category !== null ? curve.offsets[p.category] ?? 0 : 0),
   };
 }
@@ -604,8 +599,10 @@ export function validateCurve(
   }
   // The same leave-one-out on the live-token comps alone (market cap at least $1M).
   // The full error is dominated by dead-token comps — tokens worth almost nothing against
-  // real TVL (the worst is priced 660× above its market) — and this second number says how
-  // well the curve prices the tokens that actually live.
+  // real TVL — and this second number says how well the curve prices the tokens that
+  // actually live. How far the worst of each kind sits from the curve is measured below,
+  // at run time, so the page never prints a stale multiple again (v7: the typed 660×
+  // was from the v3 fit and no longer matched this curve).
   const live = comps.filter((p) => p.mcap_usd! >= 1_000_000);
   const liveFlatLogMultiple = Math.log10(median(live.map((p) => p.mcap_usd! / p.tvl_usd)));
   const liveActual = live.map((p) => Math.log10(p.mcap_usd!));
@@ -631,6 +628,26 @@ export function validateCurve(
     base_rmsle: rmsle(liveBase, liveActual),
     sigma: liveCurve.sigma,
   };
+  // The two worst misses, measured against the fitted curve at run time: the young
+  // listing (<365 days) whose market cap sits furthest ABOVE the prediction, and the
+  // dead-token comp the curve prices furthest ABOVE its market. Both are printed on the
+  // page from these numbers — never typed in — so they track the model, not an old fit.
+  const fullCurve = fitCurve(comps, asOf, model);
+  let worstYoung = { slug: '', ratio: 0, age_days: 0 };
+  let worstDead = { slug: '', ratio: 0 };
+  for (const p of comps) {
+    const pred = curveLogValue(p, asOf, fullCurve, model).logValue;
+    const actual = Math.log10(p.mcap_usd!);
+    const age = ageDays(asOf, p.listed_at);
+    if (age !== null && age < 365) {
+      const ratio = 10 ** (actual - pred);
+      if (ratio > worstYoung.ratio) worstYoung = { slug: p.slug, ratio, age_days: age };
+    }
+    if (p.mcap_usd! < 1_000_000) {
+      const ratio = 10 ** (pred - actual);
+      if (ratio > worstDead.ratio) worstDead = { slug: p.slug, ratio };
+    }
+  }
   return {
     loo_rmsle: rmsle(looPred, actual),
     loo_flat_rmsle: rmsle(looFlat, actual),
@@ -638,6 +655,8 @@ export function validateCurve(
     loo_n: comps.length,
     walk_forward: walkForward,
     loo_live: looLive,
+    worst_young: worstYoung,
+    worst_dead: worstDead,
   };
 }
 
@@ -832,7 +851,6 @@ export function impliedValue(
   peerMultiple: number;
   peerSource: 'category' | 'global';
   peerN: number;
-  growthFactor: number;
   categoryFactor: number;
   bandLo: number;
   bandHi: number;
@@ -865,7 +883,6 @@ export function impliedValue(
     peerMultiple,
     peerSource,
     peerN,
-    growthFactor: f.growthFactor,
     categoryFactor: f.categoryFactor,
     bandSigma: sigma,
     bandLo: Math.max(1, Math.round(implied / band)),
@@ -1047,7 +1064,6 @@ export function buildBoard(
       peer_multiple: round4(s.v.peerMultiple),
       peer_source: s.v.peerSource,
       peer_n: s.v.peerN,
-      growth_factor: round4(s.v.growthFactor),
       full_value_usd: s.v.fullValue,
       category_factor: round4(s.v.categoryFactor),
       band_lo_usd: s.v.bandLo,
@@ -1178,7 +1194,6 @@ export function radarRow(row: BoardRow): RadarRow {
     peer_multiple: row.model.peer_multiple,
     peer_source: row.model.peer_source,
     peer_n: row.model.peer_n,
-    growth_factor: row.model.growth_factor,
     full_value_usd: row.model.full_value_usd,
     category_factor: row.model.category_factor,
     band_lo_usd: row.model.band_lo_usd,
@@ -1242,7 +1257,6 @@ export function buildRadar(
       ...curve,
       intercept: round4(curve.intercept),
       slope_tvl: round4(curve.slope_tvl),
-      coef_growth: round4(curve.coef_growth),
       sigma: round4(curve.sigma),
       r2: round4(curve.r2),
       offsets: Object.fromEntries(Object.entries(curve.offsets).map(([k, v]) => [k, round4(v)])),
@@ -1265,6 +1279,15 @@ export function buildRadar(
         flat_rmsle: round4(validation.loo_live.flat_rmsle),
         base_rmsle: round4(validation.loo_live.base_rmsle),
         sigma: round4(validation.loo_live.sigma),
+      },
+      worst_young: {
+        slug: validation.worst_young.slug,
+        ratio: round4(validation.worst_young.ratio),
+        age_days: validation.worst_young.age_days,
+      },
+      worst_dead: {
+        slug: validation.worst_dead.slug,
+        ratio: round4(validation.worst_dead.ratio),
       },
     },
     odds_table: odds.table.map((b) => ({ ...b, rate: round4(b.rate), pooled_rate: round4(b.pooled_rate) })),
