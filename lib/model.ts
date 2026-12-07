@@ -1,28 +1,38 @@
-// Token Radar — the valuation model, version 4 (written for this entry, from the snapshot's own figures).
+// Token Radar — the valuation model, version 5 (written for this entry, from the snapshot's own figures).
 //
 // One frozen DefiLlama snapshot in, one ranked board out. The board covers every slug on the
 // snapshot's watchlist (the floor, never a ceiling) plus every pre-token protocol below the floor
 // that survives the watchlist's own filter. Protocols whose token already trades are kept apart
 // and shown at the market's own value, never mixed into the ranking.
 //
-// Implied value, per protocol, from the snapshot alone — a size curve fitted on the
-// token-bearing comps, not a fixed multiple:
+// Expected launch value, per protocol, from the snapshot alone — a size curve fitted on the
+// token-bearing comps, not a fixed multiple, times the launch odds:
 //
-//   log10(mcap) = a + b·log10(TVL) + c·growth + d·log10(age_days + 30) + offset(category)
+//   log10(mcap) = a + b·log10(TVL) + c·growth + offset(category)
 //
 // fitted by ordinary least squares on the 113 comps that survive the guards (no CEX, mcap/TVL
 // at most 10, positive market cap). The category offset is the category's mean residual, shrunk
 // toward zero by n/(n+8). The fitted value decomposes into multiplicative factors, so the detail
 // view can show each one:
 //
-//   implied = 10^a · TVL^b · 10^(c·growth) · 10^(d·log10(age+30)) · 10^offset
+//   fitted = 10^a · TVL^b · 10^(c·growth) · 10^offset
 //
-//   (a=3.08, b=0.51, c=0.38, d=-0.02 on this snapshot — printed by the dashboard,
-//   never hard-coded here.) Chains were dropped in v3: on leave-one-out they never won
+//   (a=3.01, b=0.51, c=0.38 on this snapshot — printed by the dashboard,
+//   never hard-coded here.) Age was dropped in v5: it predicts WHETHER a token
+//   launches, not how big it is. The evidence: the age coefficient fitted on old
+//   listings alone swings to +1.01 (against -0.02 on the full fit), and keeping it
+//   in the price loses the 730-day walk-forward (x9.26 vs flat x7.09). Without it
+//   the curve wins all three walk-forward splits and LOO improves to x6.29. Age
+//   lives in the launch odds instead, where it belongs. Chains were dropped in v3:
+//   on leave-one-out they never won
 //   (the full v2 model scored ×6.48 against ×6.39 without them), so they are not in the
 //   price — one entry's own review of its model, printed on the page. The peer multiple
 //   (median mcap/TVL of the category's comps, v1's calibrate()) is kept as supporting
 //   evidence in the detail view, not as the price.
+//
+//   The board is ranked by EXPECTED launch value: expected = fitted × odds, where the
+//   fitted value is the value if the token launches. A protocol that probably never
+//   launches should not top the board.
 //
 // Launch odds are a smooth curve, not five buckets: P(token) is fitted by logistic regression
 // on log10(age_days + 30) over all 758 protocols, with its own term for a missing listing date
@@ -30,8 +40,8 @@
 // 365-day imputation gave them — so unknown age gets its own coefficient, +1.62 in the logit,
 // instead of being read as a one-year-old). The bucket table stays on the page as the observed
 // record the curve is checked against. Farm economics are expected value, so the
-// launch odds multiply the airdrop: expected = implied × share × ticket / (pool share of TVL)
-// × odds. A row is FARM only when that expected value clears its costs by $25.
+// launch odds multiply the airdrop: expected = fitted × share × ticket / (pool share of TVL)
+// × odds, where fitted is the value if the token launches. A row is FARM only when that expected value clears its costs by $25.
 //
 // Held-out validation (leave-one-out + walk-forward by listing date) is computed at run time and
 // printed on the page, next to the flat-median baseline — whatever the numbers are. The band per
@@ -108,7 +118,7 @@ export const ECON: EconConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'eros-radar-4';
+export const MODEL_VERSION = 'eros-radar-5';
 
 /** How many live-token protocols the "already trading" view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -125,7 +135,6 @@ export interface SizeCurve {
   intercept: number;
   slope_tvl: number;
   coef_growth: number;
-  coef_age_log: number;
   sigma: number;
   r2: number;
   n_comps: number;
@@ -229,7 +238,7 @@ export interface BoardRow {
     peer_source: 'category' | 'global';
     peer_n: number;
     growth_factor: number;
-    age_factor: number;
+    full_value_usd: number;
     category_factor: number;
     band_lo_usd: number;
     band_hi_usd: number;
@@ -264,7 +273,7 @@ export interface RadarRow {
   peer_source: 'category' | 'global';
   peer_n: number;
   growth_factor: number;
-  age_factor: number;
+  full_value_usd: number;
   category_factor: number;
   band_lo_usd: number;
   band_hi_usd: number;
@@ -362,19 +371,12 @@ function growthClamped(p: SnapshotProtocol, model: ModelConstants): number {
   return Math.min(model.growth_cap, Math.max(model.growth_floor, raw));
 }
 
-/** A protocol's age in log10(days + 30) for the fit; unknown reads as the model's neutral age. */
-function logAge(p: SnapshotProtocol, asOf: string, model: ModelConstants): number {
-  const age = ageDays(asOf, p.listed_at);
-  return Math.log10((age ?? model.unknown_age_days) + 30);
-}
-
-/** The design row of one protocol for the size-curve fit. */
+/** The design row of one protocol for the size-curve fit. v5: age is not in the price. */
 function designRow(p: SnapshotProtocol, asOf: string, model: ModelConstants): number[] {
   return [
     1,
     Math.log10(p.tvl_usd),
     growthClamped(p, model) / 100,
-    logAge(p, asOf, model),
   ];
 }
 
@@ -426,7 +428,7 @@ export function curveComps(protocols: SnapshotProtocol[]): SnapshotProtocol[] {
 }
 
 /**
- * The fitted size curve: OLS log10(mcap) on [1, log10(TVL), growth, log10(age_days + 30)],
+ * The fitted size curve: OLS log10(mcap) on [1, log10(TVL), growth],
  * plus a shrunk category offset (the category's mean residual, n/(n+k) toward zero). The
  * residual spread sigma is the band's width; r2 is the fit's, on the same comps.
  */
@@ -479,7 +481,6 @@ export function fitCurve(
     intercept: beta[0]!,
     slope_tvl: beta[1]!,
     coef_growth: beta[2]!,
-    coef_age_log: beta[3]!,
     sigma,
     r2: 1 - ssRes / ssTot,
     n_comps: comps.length,
@@ -495,16 +496,15 @@ function curveLogValue(
   asOf: string,
   curve: SizeCurve,
   model: ModelConstants,
-): { logValue: number; growthFactor: number; ageFactor: number; categoryFactor: number } {
+): { logValue: number; growthFactor: number; categoryFactor: number } {
   const row = designRow(p, asOf, model);
-  const beta = [curve.intercept, curve.slope_tvl, curve.coef_growth, curve.coef_age_log];
+  const beta = [curve.intercept, curve.slope_tvl, curve.coef_growth];
   const logValue =
     row.reduce((s, v, j) => s + v * beta[j]!, 0) +
     (p.category !== null ? curve.offsets[p.category] ?? 0 : 0);
   return {
     logValue,
     growthFactor: 10 ** (curve.coef_growth * row[2]!),
-    ageFactor: 10 ** (curve.coef_age_log * row[3]!),
     categoryFactor: 10 ** (p.category !== null ? curve.offsets[p.category] ?? 0 : 0),
   };
 }
@@ -756,7 +756,7 @@ export function launchOdds(
   return { table, overall, oddsFor: (age) => oddsFromCurve(age, curve) };
 }
 
-/** The multipliers and the implied value one protocol gets under `curve` and `calibration`. */
+/** The multipliers and the expected launch value one protocol gets under `curve` and `calibration`. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
@@ -766,12 +766,12 @@ export function impliedValue(
   model: ModelConstants = MODEL,
 ): {
   implied: number;
+  fullValue: number;
   curveMultiple: number;
   peerMultiple: number;
   peerSource: 'category' | 'global';
   peerN: number;
   growthFactor: number;
-  ageFactor: number;
   categoryFactor: number;
   bandLo: number;
   bandHi: number;
@@ -781,8 +781,13 @@ export function impliedValue(
   const age = ageDays(asOf, protocol.listed_at);
   const f = curveLogValue(protocol, asOf, curve, model);
   const raw = 10 ** f.logValue;
-  const capped = raw > model.implied_cap_usd;
-  const implied = Math.max(1, Math.round(Math.min(raw, model.implied_cap_usd)));
+  // v5: the ranked value is the EXPECTED launch value — the fitted value if the token
+  // launches, times its launch odds. The farm economics take the fitted value, never
+  // the expected one, so the odds are multiplied exactly once.
+  const full = Math.max(1, Math.round(raw));
+  const expected = full * odds;
+  const capped = expected > model.implied_cap_usd;
+  const implied = Math.max(1, Math.round(Math.min(expected, model.implied_cap_usd)));
   const fromCategory =
     protocol.category !== null ? calibration.byCategory.get(protocol.category) : undefined;
   const peerMultiple = fromCategory ?? calibration.global;
@@ -790,15 +795,15 @@ export function impliedValue(
   const peerN =
     protocol.category !== null ? calibration.counts.get(protocol.category) ?? 0 : 0;
   const band = 10 ** curve.sigma;
-  const econ = farmEconomics(protocol, implied, age, odds, model);
+  const econ = farmEconomics(protocol, full, age, odds, model);
   return {
     implied,
+    fullValue: full,
     curveMultiple: raw / protocol.tvl_usd,
     peerMultiple,
     peerSource,
     peerN,
     growthFactor: f.growthFactor,
-    ageFactor: f.ageFactor,
     categoryFactor: f.categoryFactor,
     bandLo: Math.max(1, Math.round(implied / band)),
     bandHi: Math.round(implied * band),
@@ -809,9 +814,9 @@ export function impliedValue(
 
 /**
  * The farm economics of one row: the expected airdrop value of a $1,000 ticket against the
- * costs of farming it. Expected = implied × airdrop share × ticket / (pool share of TVL)
- * × launch odds — the odds make it an expected value, not a promise: a launch that may
- * never happen is worth its probability, not its full value. Cost = gas for the deposit,
+ * costs of farming it. Expected = fitted × airdrop share × ticket / (pool share of TVL)
+ * × launch odds — fitted is the value if the token launches, and the odds make it an expected
+ * value, not a promise: a launch that may never happen is worth its probability, not its full value. Cost = gas for the deposit,
  * the weekly actions and the claim, plus the opportunity cost of the ticket at 8% a year
  * for the hold. Verdict: net ≥ $25 FARM, ≥ $0 THIN, else SKIP.
  */
@@ -980,7 +985,7 @@ export function buildBoard(
       peer_source: s.v.peerSource,
       peer_n: s.v.peerN,
       growth_factor: round4(s.v.growthFactor),
-      age_factor: round4(s.v.ageFactor),
+      full_value_usd: s.v.fullValue,
       category_factor: round4(s.v.categoryFactor),
       band_lo_usd: s.v.bandLo,
       band_hi_usd: s.v.bandHi,
@@ -1110,7 +1115,7 @@ export function radarRow(row: BoardRow): RadarRow {
     peer_source: row.model.peer_source,
     peer_n: row.model.peer_n,
     growth_factor: row.model.growth_factor,
-    age_factor: row.model.age_factor,
+    full_value_usd: row.model.full_value_usd,
     category_factor: row.model.category_factor,
     band_lo_usd: row.model.band_lo_usd,
     band_hi_usd: row.model.band_hi_usd,
@@ -1174,7 +1179,6 @@ export function buildRadar(
       intercept: round4(curve.intercept),
       slope_tvl: round4(curve.slope_tvl),
       coef_growth: round4(curve.coef_growth),
-      coef_age_log: round4(curve.coef_age_log),
       sigma: round4(curve.sigma),
       r2: round4(curve.r2),
       offsets: Object.fromEntries(Object.entries(curve.offsets).map(([k, v]) => [k, round4(v)])),

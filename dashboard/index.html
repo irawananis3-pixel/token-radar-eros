@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TOKEN RADAR — pre-token protocols ranked by implied launch value</title>
+<title>TOKEN RADAR — pre-token protocols ranked by expected launch value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="logo" aria-hidden="true">◉</div>
     <div>
       <h1>TOKEN RADAR</h1>
-      <p class="sub">Pre-token protocols, ranked by implied launch value — from the frozen DefiLlama snapshot, 14 Nov 2026.</p>
+      <p class="sub">Pre-token protocols, ranked by expected launch value — from the frozen DefiLlama snapshot, 14 Nov 2026.</p>
     </div>
   </div>
   <dl class="stats" id="stats"></dl>
@@ -24,9 +24,9 @@
 <section class="method" aria-label="How the radar scores">
   <h2>HOW IT SCORES — READ THIS FIRST</h2>
   <ul>
-    <li><b>Implied value comes from a size curve fitted on this snapshot</b> (113 traded comps) — TVL 10× higher is worth only ~3× more, not 10×.</li>
+    <li><b>Expected launch value = a fitted value if the token launches, times its launch odds</b> — fitted on 113 traded comps; TVL 10× higher is worth only ~3× more, not 10×.</li>
     <li><b>Every number is tested held-out</b> — leave-one-out and walk-forward errors are printed below, next to the flat-median baseline.</li>
-    <li><b>Odds and farm verdicts are separate columns</b> — odds come from a launch curve fitted on all 758 protocols, and the farm verdict counts those odds in the expected value.</li>
+    <li><b>Odds are in the ranking, not beside it</b> — a launch curve fitted on all 758 protocols; the farm verdict counts the same odds.</li>
   </ul>
   <details>
     <summary>Full method, validation and assumptions</summary>
@@ -65,7 +65,7 @@
           <th data-sort="odds" class="num">Odds</th>
           <th data-sort="band_hi_usd" class="num">Band</th>
           <th data-sort="verdict_rank" class="num">Verdict</th>
-          <th data-sort="implied_value_usd" class="num sorted">Implied value</th>
+          <th data-sort="implied_value_usd" class="num sorted">Expected value</th>
         </tr>
       </thead>
       <tbody id="rows"></tbody>

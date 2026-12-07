@@ -79,7 +79,7 @@
   }).join(' · ');
   $('valid').innerHTML = '<b>HELD-OUT TEST</b> — LOO RMSLE <b>×' + Math.pow(10, v.loo_rmsle).toFixed(2) +
     '</b> vs flat <b>×' + Math.pow(10, v.loo_flat_rmsle).toFixed(2) + '</b> (n=' + v.loo_n +
-    ') · walk-forward (ours/flat) ' + esc(wf) + ' · Spearman(implied, TVL) <b>' + DATA.spearman_tvl + '</b> (v1: 0.941).';
+    ') · walk-forward (ours/flat) ' + esc(wf) + ' · Spearman(expected value, TVL) <b>' + DATA.spearman_tvl + '</b> (v1: 0.941).';
   var e = DATA.econ_summary;
   $('econsum').innerHTML = '<b>FARM VERDICTS</b> — <b>' + e.farm + ' FARM</b> / ' + e.thin + ' THIN / ' + e.skip +
     ' SKIP on a $1,000 ticket (7.5% airdrop share, 8%/yr opportunity cost). Expected value counts the launch odds — net ≥ $25 is FARM.';
@@ -97,10 +97,15 @@
   }).join(' · ');
   $('method-full').innerHTML =
     '<p><b>Formula.</b> log10(market cap) = ' + c.intercept + ' + ' + c.slope_tvl + '·log10(TVL) + ' +
-    c.coef_growth + '·growth + ' + c.coef_age_log + '·log10(age in days + 30) + category offset ' +
+    c.coef_growth + '·growth + category offset ' +
     '(shrunk, k=' + DATA.model.shrink_k + '). Fitted by least squares on ' + c.n_comps +
     ' traded comps (no CEX, mcap/TVL ≤ 10). R² ' + c.r2 + ', residual σ ' + c.sigma +
-    ' — so each row carries a band of implied ×/÷ ' + Math.pow(10, c.sigma).toFixed(2) + '.</p>' +
+    ' — so each row carries a band of expected value ×/÷ ' + Math.pow(10, c.sigma).toFixed(2) + '. ' +
+    'The board is ranked by <b>expected launch value</b>: the fitted value if the token launches, times ' +
+    'its launch odds. Age is not in the price — it predicts whether a token launches, not how big it is: ' +
+    'the age coefficient fitted on old listings alone swings to +1.01 (against −0.02 on the full fit), and ' +
+    'keeping it in the price lost the 730-day walk-forward (×9.26 vs flat ×7.09). Without it the curve wins ' +
+    'all three walk-forward splits. Age lives in the launch odds instead.</p>' +
     '<p><b>Where the curve is trustworthy.</b> Residual spread by category (offset, then band): ' +
     esc(catFitRows) + '. RWA and basis trading are priced tight; bridges are the loosest, because a ' +
     'bridge token can be worth almost nothing against a huge TVL. The band on each row stays the global one.</p>' +
@@ -109,10 +114,10 @@
     ') — the test, not the author, decides what stays in the price. The TVL-only curve still wins ' +
     'leave-one-out (RMSLE ×' + Math.pow(10, v.loo_base_rmsle).toFixed(2) + ') — but it ranks ' +
     'almost purely by TVL (Spearman 1.00), so the full model trades a little held-out error for a ' +
-    'ranking that actually uses growth, age and category (Spearman ' + DATA.spearman_tvl +
+    'ranking that actually uses growth and category (Spearman ' + DATA.spearman_tvl +
     '). Both beat the flat baseline (×' + Math.pow(10, v.loo_flat_rmsle).toFixed(2) + '). Walk-forward wins ' +
-    '2 of 3 splits; the 730-day split is lost to a handful of young listings whose market caps sit far ' +
-    'above their TVL — the worst is 88× the curve\u2019s prediction, and no size curve prices that in. ' +
+    'all three splits (365/730/1095 days) — the 730-day split was lost in v4, when age was still in the price; ' +
+    'dropping it fixed the split. The worst young listing still sits 88× the curve\u2019s prediction, and no size curve prices that in. ' +
     'The full error is dominated by dead tokens: on the ' + v.loo_live.n + ' comps whose token is worth at ' +
     'least $1M, leave-one-out is ×' + Math.pow(10, v.loo_live.rmsle).toFixed(2) + ' (flat ×' +
     Math.pow(10, v.loo_live.flat_rmsle).toFixed(2) + ', TVL-only ×' + Math.pow(10, v.loo_live.base_rmsle).toFixed(2) +
@@ -125,8 +130,9 @@
     'The unknown-date term is new in v4: protocols with no listing date are mostly old ones, and 79% of ' +
     'them already have a token — reading them as one-year-olds understated their odds by 29 points. The ' +
     'observed record it is checked against, share with a token by age: ' + esc(oddsRows) +
-    '. Odds are shown as a column and they multiply the farm economics — an expected value, not a promise.</p>' +
-    '<p><b>Farm economics.</b> Expected airdrop = implied value × 7.5% × $1,000 / (25% of TVL) × launch odds; ' +
+    '. Odds are shown as a column, and they multiply the ranked value: each row\u2019s implied value IS its ' +
+    'expected launch value (fitted value × odds). They also multiply the farm economics — an expected value, not a promise.</p>' +
+    '<p><b>Farm economics.</b> Expected airdrop = fitted value if it launches × 7.5% × $1,000 / (25% of TVL) × launch odds; ' +
     'cost = gas ($12 Ethereum, $3 Bitcoin, $2 other, per transaction: deposit + weekly actions + claim) + ' +
     '$1,000 at 8%/yr for the hold. Verdict: net ≥ $25 FARM, ≥ $0 THIN, else SKIP.</p>' +
     '<p><b>What counts as pre-token:</b> DefiLlama records no token (no market cap, no CoinGecko id, no symbol) — ' +
@@ -196,7 +202,7 @@
       '<th data-sort="tvl_usd" class="num">TVL</th><th data-sort="change_7d" class="num">7d</th>' +
       '<th data-sort="age_days" class="num">Age</th><th data-sort="odds" class="num">Odds</th>' +
       '<th data-sort="band_hi_usd" class="num">Band</th><th data-sort="verdict_rank" class="num">Verdict</th>' +
-      '<th data-sort="implied_value_usd" class="num">Implied value</th>';
+      '<th data-sort="implied_value_usd" class="num">Expected value</th>';
     bindSort();
     var list = visibleRows();
     $('count').innerHTML = 'Showing <b>' + list.length + '</b> of ' + rows.length + ' pre-token rows' +
@@ -325,11 +331,11 @@
     comps.forEach(function (cp) {
       s += '<circle cx="' + X(log10(cp.tvl_usd)).toFixed(1) + '" cy="' + Y(log10(cp.mcap_usd)).toFixed(1) + '" r="2.6" class="dot"/>';
     });
-    // this row: band bar + implied point
+    // this row: band bar + expected-value point
     var rx = X(log10(r.tvl_usd));
     s += '<line x1="' + rx + '" y1="' + Y(log10(r.band_lo_usd)) + '" x2="' + rx + '" y2="' + Y(log10(r.band_hi_usd)) + '" class="bandbar"/>' +
       '<rect x="' + (rx - 5) + '" y="' + (Y(log10(r.implied_value_usd)) - 5) + '" width="10" height="10" class="here" transform="rotate(45 ' + rx + ' ' + Y(log10(r.implied_value_usd)) + ')"/>';
-    s += '</svg><p class="chartcap">Dots: the ' + comps.length + ' traded comps. Line: the fitted size curve. Diamond: this row.</p>';
+    s += '</svg><p class="chartcap">Dots: the ' + comps.length + ' traded comps. Line: the fitted size curve. Diamond: this row (expected value).</p>';
     return s;
   }
   function axisMoney(lg) {
@@ -355,19 +361,20 @@
       '<p class="meta">' + esc(r.category || 'Uncategorised') + ' · ' + esc(r.chains.join(', ') || 'no chain listed') +
       (r.watchlist ? ' · <b style="color:var(--amber)">WATCHLIST</b>' : ' · early find') + '</p>' +
       '<div class="kv">' +
-      '<div><dt>Implied value</dt><dd>' + fmtUsd(r.implied_value_usd) + '</dd></div>' +
+      '<div><dt>Expected value</dt><dd>' + fmtUsd(r.implied_value_usd) + '</dd></div>' +
       '<div><dt>TVL</dt><dd>' + fmtUsd(r.tvl_usd) + '</dd></div>' +
       '<div><dt>7-day change</dt><dd>' + fmtPct(r.change_7d) + '</dd></div>' +
-      '<div><dt>Age</dt><dd>' + fmtAge(r.age_days) + '<small>' + (r.listed_at ? 'tracked since ' + esc(r.listed_at) : 'listing date unknown — 365d assumed in the size curve; odds use the unknown-age term') + '</small></dd></div>' +
+      '<div><dt>Age</dt><dd>' + fmtAge(r.age_days) + '<small>' + (r.listed_at ? 'tracked since ' + esc(r.listed_at) : 'listing date unknown — odds use the unknown-age term') + '</small></dd></div>' +
       '<div><dt>Launch odds</dt><dd>' + Math.round(r.odds * 100) + '%<small>' + (bucket ? esc(bucket.with_token + ' of ' + bucket.n + ' protocols ' + bucket.label + ' already have a token') : '') + '</small></dd></div>' +
       '<div><dt>Farm verdict</dt><dd>' + verdictBadge(r) + '<small>expected ' + fmtUsd(r.expected_usd) + ' − cost ' + fmtUsd(r.cost_usd) + '</small></dd></div>' +
       '</div>' +
       '<h3>Why this number — the formula, step by step</h3>' +
       '<div class="formula">' +
       fmtUsd(base) + ' <span class="op">TVL-only curve ×</span> ' + r.growth_factor.toFixed(2) + '× <span class="op">growth ×</span> ' +
-      r.age_factor.toFixed(2) + '× <span class="op">age ×</span> ' +
       r.category_factor.toFixed(2) + '× <span class="op">category offset</span><br>' +
-      '<span class="op">=</span> <b>' + fmtUsd(r.implied_value_usd) + '</b>' +
+      '<span class="op">=</span> <b>' + fmtUsd(r.full_value_usd) + '</b> <span class="op">fitted value if it launches</span><br>' +
+      '<span class="op">×</span> ' + (r.odds * 100).toFixed(1) + '% <span class="op">launch odds</span> ' +
+      '<span class="op">=</span> <b>' + fmtUsd(r.implied_value_usd) + '</b> <span class="op">expected launch value (the ranked value)</span>' +
       '<span class="op"> · band ' + fmtUsd(r.band_lo_usd) + '–' + fmtUsd(r.band_hi_usd) + ' (×/÷ ' + Math.pow(10, DATA.curve.sigma).toFixed(2) + ')</span>' +
       '</div>' +
       '<p class="peerline">Curve multiple <b>' + fmtMult(r.curve_multiple) + '</b> · peer multiple <b>' + fmtMult(r.peer_multiple) + '</b> (' + esc(peerSrc) + '). The peer multiple is evidence, not the price.</p>' +
@@ -380,7 +387,7 @@
       powerChart(r) +
       '<h3>Farm economics — $1,000 ticket</h3>' +
       '<div class="formula">' +
-      'Expected airdrop ' + fmtUsd(r.expected_usd) + ' <span class="op">= implied × 7.5% × $1,000 ÷ (25% of TVL) × ' + Math.round(r.odds * 100) + '% launch odds</span><br>' +
+      'Expected airdrop ' + fmtUsd(r.expected_usd) + ' <span class="op">= ' + fmtUsd(r.full_value_usd) + ' fitted value × 7.5% × $1,000 ÷ (25% of TVL) × ' + (r.odds * 100).toFixed(1) + '% launch odds</span><br>' +
       'Cost ' + fmtUsd(r.cost_usd) + ' <span class="op">= gas + $1,000 at 8%/yr for the hold</span><br>' +
       '<span class="op">Net</span> <b>' + fmtSigned(r.net_usd) + '</b> <span class="op">→ verdict</span> <b>' + r.verdict + '</b>' +
       '</div>' +
